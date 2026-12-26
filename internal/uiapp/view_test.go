@@ -324,12 +324,27 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 		t.Fatalf("expected folder rejected in Web Chat mode, got %+v", blocked)
 	}
 
-	// 20. Verify BottomBar reorganization: 整理表达 (merged), Prompt 库, 文本清洗
+	// 20. Verify BottomBar reorganization: 整理表达 (merged), Prompt 库, 文本清洗, no TopBar model switcher,
+	// and Result tab switches Copy button to 一键复制 while Original tab keeps 复制提示词
 	if !tt.HasText("整理表达") || tt.HasText("整理碎碎念") || tt.HasText("优化表达") {
 		t.Fatalf("expected merged 整理表达 button only, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Prompt 库") || !tt.HasText("文本清洗") {
-		t.Fatalf("expected Prompt 库 and 文本清洗 buttons, texts=%v", tt.Texts())
+	if !tt.HasText("Prompt 库") || !tt.HasText("文本清洗") || !tt.HasText("风格") {
+		t.Fatalf("expected Prompt 库, 文本清洗, and 风格 controls, texts=%v", tt.Texts())
+	}
+	if tt.HasText("未配置") {
+		t.Fatalf("expected model switcher removed from main window, texts=%v", tt.Texts())
+	}
+	app.CopyFlash.Set(false)
+	app.ActiveTab.Set(1)
+	tt.Frame()
+	if !tt.HasText("一键复制") {
+		t.Fatalf("expected Result tab to show 一键复制 button, texts=%v", tt.Texts())
+	}
+	app.ActiveTab.Set(0)
+	tt.Frame()
+	if !tt.HasText("复制提示词") {
+		t.Fatalf("expected Original tab to show 复制提示词 button, texts=%v", tt.Texts())
 	}
 }
 

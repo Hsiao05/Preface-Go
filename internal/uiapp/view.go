@@ -444,8 +444,8 @@ func (a *AppState) RootView() {
 	})
 }
 
-// topBarView mirrors Electron's TopBar:
-// Left: [上传文件] [粘贴语料] | Spacer | 模型 [dropdown] 风格 [dropdown] 目标 [本地 Agent / 网页聊天/Work] [置顶] [设置]
+// topBarView renders the top toolbar:
+// Left: [上传文件] [上传文件夹(本地)] [粘贴语料] | Spacer | 目标 [本地 Agent / 网页聊天/Work] [置顶] [设置]
 func (a *AppState) topBarView() {
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -472,69 +472,6 @@ func (a *AppState) topBarView() {
 		})
 
 		ui.Spacer()
-
-		// Model switcher
-		profIDs := ui.NewMemoFunc(func() []string {
-			list := a.Profiles.Get()
-			if len(list) == 0 {
-				return []string{"__none"}
-			}
-			ids := make([]string, 0, len(list))
-			for _, p := range list {
-				ids = append(ids, p.ID)
-			}
-			return ids
-		}, nil)
-		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("top.model") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-			ui.SelectNamed(a.SelectedProfID, profIDs, func(id string) string {
-				if id == "__none" {
-					return a.T("top.noModel")
-				}
-				for _, p := range a.Profiles.Get() {
-					if p.ID == id {
-						return p.Name
-					}
-				}
-				return a.T("top.noModel")
-			}).Label("ModelSelect").OnClick(func() {})
-		})
-
-		// Style selector (always includes user-created custom styles)
-		styleIDs := ui.NewMemoFunc(func() []string {
-			var ids []string
-			for _, it := range a.StyleItems.Get() {
-				if it.Kind == "style" {
-					if it.ID == core.MyStyleID && len(it.Samples) == 0 {
-						continue
-					}
-					ids = append(ids, it.ID)
-				}
-			}
-			if len(ids) == 0 {
-				ids = []string{core.DefaultStyleID}
-			}
-			return ids
-		}, nil)
-		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("top.style") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-			ui.SelectNamed(a.StyleID, styleIDs, func(id string) string {
-				for _, it := range a.StyleItems.Get() {
-					if it.ID == id {
-						if it.Builtin {
-							if st, ok := core.FindBuiltinStyle(id); ok {
-								if a.UILang.Get() == "en" {
-									return st.NameEn
-								}
-								return st.NameZh
-							}
-						}
-						return it.Name
-					}
-				}
-				return id
-			}).Label("Style")
-		})
 
 		// Target selector: 本地 Agent / 网页聊天/Work
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
@@ -569,22 +506,6 @@ func (a *AppState) topBarView() {
 		fluentSubtleBtn("Settings", iconSettings, nil, func() { a.OpenSettings(0) }).
 			Tooltip(func() string { return a.T("top.settings") }).
 			Style(s.Padding(6))
-	})
-
-	// Keep SelectedProfID switch synced with Store
-	ui.Watch(func() string { return a.SelectedProfID.Get() }, func(id, prev string) {
-		if id == "" || id == "__none" || id == prev {
-			return
-		}
-		pf := a.Store.LoadProfiles()
-		if pf.CurrentID == nil || *pf.CurrentID != id {
-			for _, p := range pf.Profiles {
-				if p.ID == id {
-					a.SelectProfile(id)
-					return
-				}
-			}
-		}
 	})
 }
 
@@ -1624,24 +1545,72 @@ func (a *AppState) bottomBarView() {
 		s.BorderColor(s.Palette.Border),
 		s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
 	).Children(func() {
-		// Row 1: 3-column symmetric row keeps [Markdown | 自动 | 简单] mathematically centered
-		// while placing [Prompt 库] flush-left with guaranteed zero overlap.
+		// Style list memo for Row 1 right-aligned Style selector
+		styleIDs := ui.NewMemoFunc(func() []string {
+			var ids []string
+			for _, it := range a.StyleItems.Get() {
+				if it.Kind == "style" {
+					if it.ID == core.MyStyleID && len(it.Samples) == 0 {
+						continue
+					}
+					ids = append(ids, it.ID)
+				}
+			}
+			if len(ids) == 0 {
+				ids = []string{core.DefaultStyleID}
+			}
+			return ids
+		}, nil)
+
+		// Shared reactive width so [Prompt 库] and [整理表达] stay strictly equal-width
+		// without ever clipping text even if the user increases FontSize.
+		leftBtnWidth := func() float32 {
+			w := float32(a.FontSizeSig.Get()) * 8.6
+			if w < 116 {
+				return 116
+			}
+			return w
+		}
+
+		// Row 1: 3-column symmetric row keeps [Markdown | 自动 | 简单] mathematically centered,
+		// places [Prompt 库] flush-left and [风格] flush-right with zero overlap.
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Row().Style(s.Grow(1), s.Basis(0), s.Justify(s.Start), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.Start), s.Align(s.Center)).Children(func() {
 				fluentOutlineBtn("PromptLibrary", iconLibrary20, func() string { return a.T("top.promptLib") }, func() {
 					a.OpenPromptLibrary()
-				})
+				}).Style(s.Width(leftBtnWidth), s.Justify(s.Center), s.PaddingX(10), s.Shrink(0))
 			})
 			seg := ui.Segmented(modeIdx, "Markdown", a.TPeek("top.mode.auto"), a.TPeek("top.mode.simple"))
 			seg.Label("ModeSegmented").Style(
 				s.Padding(2),
 				s.Radius(6),
+				s.Shrink(0),
 				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).TrackBg }),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			)
-			ui.Box().Style(s.Grow(1), s.Basis(0))
+			ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(4)).Children(func() {
+				ui.Text(func() string { return a.T("top.style") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+				ui.SelectNamed(a.StyleID, styleIDs, func(id string) string {
+					for _, it := range a.StyleItems.Get() {
+						if it.ID == id {
+							if it.Builtin {
+								if st, ok := core.FindBuiltinStyle(id); ok {
+									if a.UILang.Get() == "en" {
+										return st.NameEn
+									}
+									return st.NameZh
+								}
+							}
+							return it.Name
+						}
+					}
+					return id
+				}).Label("Style").Style(s.MaxWidth(148))
+			})
 		})
+
+		isResultTab := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 1 })
 
 		// Row 2: Action buttons
 		ui.Row().Style(
@@ -1652,7 +1621,7 @@ func (a *AppState) bottomBarView() {
 		).Children(func() {
 			fluentOutlineBtn("OrganizeBtn", iconEdit20, func() string { return a.T("action.organize") }, func() {
 				a.RunTextTransform("organize")
-			}).Disabled(a.Busy)
+			}).Disabled(a.Busy).Style(s.Width(leftBtnWidth), s.Justify(s.Center), s.PaddingX(10), s.Shrink(0))
 
 			ui.Spacer()
 
@@ -1675,29 +1644,55 @@ func (a *AppState) bottomBarView() {
 				a.StartTextCleanup()
 			}).Disabled(a.Busy)
 
+			// Optimize vs Cancel: Primary blue on Original tab; standard neutral outline on Result tab
 			ui.Show(a.Busy, func() {
 				fluentOutlineBtn("CancelRun", iconDismiss20, func() string { return a.T("action.cancel") }, func() {
 					a.CancelActiveRun()
 				})
 			}, func() {
-				optBtn := ui.PrimaryButton("").Label("OptimizePrompt").Style(
+				ui.Show(isResultTab, func() {
+					fluentOutlineBtn("OptimizePrompt", iconSparkle20, func() string { return a.T("action.optimize") }, func() {
+						a.Optimize()
+					})
+				}, func() {
+					optBtn := ui.PrimaryButton("").Label("OptimizePrompt").Style(
+						s.PaddingX(14),
+						s.PaddingY(6),
+						s.Gap(6),
+						s.Radius(4),
+					).OnClick(func() { a.Optimize() })
+					optBtn.Children(func() {
+						ui.Icon(iconSparkle20).Style(s.Size(16, 16))
+						ui.Text(func() string { return a.T("action.optimize") }).Style(s.NoWrap(true), s.FontSize(13), s.FontWeight(s.Semibold))
+					})
+				})
+			})
+
+			// Copy button: neutral "复制提示词" on Original tab; Primary blue "一键复制" on Result tab
+			ui.Show(isResultTab, func() {
+				copyBtn := ui.PrimaryButton("").Label("CopyPrompt").Disabled(a.Busy).Style(
 					s.PaddingX(14),
 					s.PaddingY(6),
 					s.Gap(6),
 					s.Radius(4),
-				).OnClick(func() { a.Optimize() })
-				optBtn.Children(func() {
-					ui.Icon(iconSparkle20).Style(s.Size(16, 16))
-					ui.Text(func() string { return a.T("action.optimize") }).Style(s.NoWrap(true), s.FontSize(13), s.FontWeight(s.Semibold))
+				).OnClick(func() { a.StartCopyPrompt() })
+				copyBtn.Children(func() {
+					ui.Icon(iconCopy20).Style(s.Size(16, 16))
+					ui.Text(func() string {
+						if a.CopyFlash.Get() {
+							return a.T("action.copied")
+						}
+						return a.T("action.copyOneClick")
+					}).Style(s.NoWrap(true), s.FontSize(13), s.FontWeight(s.Semibold))
 				})
+			}, func() {
+				fluentOutlineBtn("CopyPrompt", iconCopy20, func() string {
+					if a.CopyFlash.Get() {
+						return a.T("action.copied")
+					}
+					return a.T("action.copy")
+				}, func() { a.StartCopyPrompt() }).Disabled(a.Busy)
 			})
-
-			fluentOutlineBtn("CopyPrompt", iconCopy20, func() string {
-				if a.CopyFlash.Get() {
-					return a.T("action.copied")
-				}
-				return a.T("action.copy")
-			}, func() { a.StartCopyPrompt() }).Disabled(a.Busy)
 		})
 	})
 }
