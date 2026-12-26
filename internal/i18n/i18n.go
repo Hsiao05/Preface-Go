@@ -28,9 +28,12 @@ var catalog = map[string][2]string{
 	"top.noModel":        {"未配置", "Not configured"},
 
 	// Resource Bar
-	"res.addFile":        {"上传文件", "Add Files"},
-	"res.addCorpus":      {"粘贴语料", "Paste Corpus"},
-	"res.emptyHint":      {"拖入文件（窗口任意位置或编辑框内）或粘贴语料，在原文中输入 @ 引用资料", "Drop files anywhere (including inside the editor) or paste corpus, then type @ to reference"},
+	"res.addFile":          {"上传文件", "Add Files"},
+	"res.addFolder":        {"上传文件夹", "Add Folder"},
+	"res.addCorpus":        {"粘贴语料", "Paste Corpus"},
+	"res.folder":           {"文件夹", "Folder"},
+	"res.folderWebIgnored": {"网页聊天/Work 模式不支持直接添加文件夹，请切换至本地 Agent 模式", "Folders are only supported in Local Agent mode"},
+	"res.emptyHint":        {"拖入文件（本地 Agent 支持文件夹）或粘贴语料，在原文中输入 @ 引用资料", "Drop files (or folders in Local Agent mode) or paste corpus, then type @ to reference"},
 	"res.untitledCorpus": {"未命名语料", "Untitled corpus"},
 	"res.readonly":       {"只读", "RO"},
 	"res.editable":       {"可改", "RW"},
@@ -107,7 +110,8 @@ var catalog = map[string][2]string{
 	"corpus.delete":    {"删除语料", "Delete"},
 
 	// File Edit Dialog
-	"file.editTitle":  {"文件资料详情", "File Resource Details"},
+	"file.editTitle":       {"文件资料详情", "File Resource Details"},
+	"file.editFolderTitle": {"文件夹资料详情", "Folder Resource Details"},
 	"file.path":       {"路径", "Path"},
 	"file.note":       {"用途备注", "Usage Note"},
 	"file.permission": {"权限", "Permission"},

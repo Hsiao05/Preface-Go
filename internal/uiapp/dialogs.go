@@ -211,11 +211,17 @@ func (a *AppState) fileDialogView() {
 			return
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			titleKey := "file.editTitle"
+			pathLine := fmt.Sprintf("%s: %s (%s)", a.T("file.path"), file.Path, core.FormatSize(file.Size))
+			if file.IsDir {
+				titleKey = "file.editFolderTitle"
+				pathLine = fmt.Sprintf("%s: %s", a.T("file.path"), file.Path)
+			}
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-				ui.Text(fmt.Sprintf("%s · @%s %s", a.T("file.editTitle"), file.ID, file.Name)).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+				ui.Text(fmt.Sprintf("%s · @%s %s", a.T(titleKey), file.ID, file.Name)).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 				fluentSubtleBtn("CloseFileModal", iconDismiss20, nil, func() { a.ShowFileModal.Set(false) }).Style(s.Padding(4))
 			})
-			ui.Text(fmt.Sprintf("%s: %s (%s)", a.T("file.path"), file.Path, core.FormatSize(file.Size))).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text(pathLine).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 
 			ui.Text(func() string { return a.T("file.note") }).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
 			ui.TextInput(a.FileNote).Placeholder("主稿 / 参考资料").Style(s.Width(s.Fill))

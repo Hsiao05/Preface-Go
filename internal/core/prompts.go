@@ -449,7 +449,11 @@ func BuildOptimizeUserMessage(p OptimizeInputParams) string {
 			if n := strings.TrimSpace(f.Note); n != "" {
 				note = "；" + n
 			}
-			lines = append(lines, fmt.Sprintf("@%s 文件 %s（%s%s）", f.ID, f.Name, perm, note))
+			kind := "文件"
+			if f.IsDir {
+				kind = "文件夹"
+			}
+			lines = append(lines, fmt.Sprintf("@%s %s %s（%s%s）", f.ID, kind, f.Name, perm, note))
 		}
 		for _, c := range p.Corpora {
 			isUnnamed := strings.TrimSpace(c.Title) == ""

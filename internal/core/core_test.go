@@ -256,3 +256,41 @@ func TestTextModelPresets(t *testing.T) {
 		t.Fatalf("expected custom fallback, got %q", got)
 	}
 }
+
+func TestAssemblePromptFolderInLocalAndWebCheck(t *testing.T) {
+	dirRes := FileResource{
+		ID:         "F1",
+		Name:       "src",
+		Path:       `C:\project\src`,
+		Permission: PermEditable,
+		IsDir:      true,
+	}
+	local := AssemblePrompt(AssembleInput{
+		Files:  []FileResource{dirRes},
+		Body:   "请检查 @F1 目录结构",
+		Target: TargetLocal,
+	})
+	if !strings.Contains(local.Text, "文件夹") || !strings.Contains(local.Text, `<文件夹 id="F1"`) {
+		t.Fatalf("expected folder legend and tag in local prompt, got:\n%s", local.Text)
+	}
+
+	userMsg := BuildOptimizeUserMessage(OptimizeInputParams{
+		Mode:       ModeAuto,
+		Files:      []FileResource{dirRes},
+		IntentText: "检查 @F1",
+	})
+	if !strings.Contains(userMsg, "@F1 文件夹 src") {
+		t.Fatalf("expected folder label in optimizer user message, got:\n%s", userMsg)
+	}
+
+	check := PreCopyCheck(Draft{Files: []FileResource{dirRes}, Target: TargetWeb}, "看 @F1", map[string]bool{}, 60000, "zh")
+	foundFolderWarn := false
+	for _, iss := range check.Issues {
+		if iss.Kind == "folder-web" {
+			foundFolderWarn = true
+		}
+	}
+	if !foundFolderWarn {
+		t.Fatalf("expected folder-web warning in web mode, got %+v", check.Issues)
+	}
+}

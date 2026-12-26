@@ -24,6 +24,7 @@ type fakeHost struct {
 }
 
 func (f *fakeHost) PickFiles() ([]string, error)      { return nil, nil }
+func (f *fakeHost) PickFolders() ([]string, error)    { return nil, nil }
 func (f *fakeHost) WriteClipboard(s string) error     { f.clipboard = s; return nil }
 func (f *fakeHost) RevealInFolder(path string) error  { return nil }
 func (f *fakeHost) SetAlwaysOnTop(on bool)            { f.pinned = on }
@@ -298,6 +299,29 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("翻译成英语") {
 		t.Fatalf("expected Result tab to render floating translate button, texts=%v", tt.Texts())
+	}
+
+	// 19. Verify folder upload allowed ONLY in Local Agent mode
+	folderPath := filepath.Join(dir, "my-folder")
+	_ = os.MkdirAll(folderPath, 0o755)
+	app.Target.Set(string(core.TargetLocal))
+	tt.Frame()
+	if !tt.HasText("上传文件夹") {
+		t.Fatalf("expected AddFolder button visible in Local Agent mode, texts=%v", tt.Texts())
+	}
+	addedDirs := app.AddFiles([]string{folderPath})
+	if len(addedDirs) != 1 || !addedDirs[0].IsDir || addedDirs[0].Name != "my-folder" {
+		t.Fatalf("expected folder accepted in Local Agent mode, got %+v", addedDirs)
+	}
+	app.Target.Set(string(core.TargetWeb))
+	tt.Frame()
+	if tt.HasText("上传文件夹") {
+		t.Fatalf("expected AddFolder button hidden in Web Chat mode")
+	}
+	folderPath2 := filepath.Join(dir, "web-blocked-folder")
+	_ = os.MkdirAll(folderPath2, 0o755)
+	if blocked := app.AddFiles([]string{folderPath2}); len(blocked) != 0 {
+		t.Fatalf("expected folder rejected in Web Chat mode, got %+v", blocked)
 	}
 }
 

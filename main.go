@@ -40,6 +40,18 @@ func (h *desktopHost) PickFiles() ([]string, error) {
 	})
 }
 
+func (h *desktopHost) PickFolders() ([]string, error) {
+	h.mu.Lock()
+	win := h.win
+	h.mu.Unlock()
+	return mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:    win,
+		Title:     "Select folders / 选择文件夹",
+		Directory: true,
+		Multiple:  true,
+	})
+}
+
 func (h *desktopHost) WriteClipboard(text string) error {
 	mygo.Clipboard.WriteText(text)
 	return nil

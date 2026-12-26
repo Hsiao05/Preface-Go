@@ -64,7 +64,7 @@ const (
 	PromptModeTemplate  PromptUsageMode = "template"
 )
 
-// FileResource holds file metadata only; Preface never reads file content except explicit audio transcription.
+// FileResource holds file or folder metadata only; Preface never reads file content except explicit audio transcription.
 type FileResource struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -74,6 +74,7 @@ type FileResource struct {
 	MTime      int64      `json:"mtime"`
 	Note       string     `json:"note"`
 	Permission Permission `json:"permission"`
+	IsDir      bool       `json:"isDir,omitempty"`
 }
 
 // CorpusResource holds a pasted or transcribed text block.

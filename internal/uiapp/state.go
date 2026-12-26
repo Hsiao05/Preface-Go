@@ -24,6 +24,7 @@ import (
 // Host abstracts desktop OS operations so the UI can be tested headlessly without a native window.
 type Host interface {
 	PickFiles() ([]string, error)
+	PickFolders() ([]string, error)
 	WriteClipboard(text string) error
 	RevealInFolder(path string) error
 	SetAlwaysOnTop(on bool)
@@ -573,9 +574,11 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 	}
 
 	var accepted []core.FileResource
+	skippedDirWeb := false
+	isLocal := a.Target.Peek() == string(core.TargetLocal)
 	for _, p := range paths {
-		p = strings.TrimSpace(p)
-		if p == "" {
+		p = filepath.Clean(strings.TrimSpace(p))
+		if p == "" || p == "." {
 			continue
 		}
 		key := strings.ToLower(p)
@@ -583,7 +586,24 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 			continue
 		}
 		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
+		if err != nil {
+			continue
+		}
+		if info.IsDir() {
+			if !isLocal {
+				skippedDirWeb = true
+				continue
+			}
+			known[key] = true
+			accepted = append(accepted, core.FileResource{
+				Name:       filepath.Base(p),
+				Path:       p,
+				Ext:        "",
+				Size:       0,
+				MTime:      info.ModTime().UnixMilli(),
+				Permission: core.PermEditable,
+				IsDir:      true,
+			})
 			continue
 		}
 		known[key] = true
@@ -596,6 +616,9 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 			MTime:      info.ModTime().UnixMilli(),
 			Permission: core.PermEditable,
 		})
+	}
+	if skippedDirWeb {
+		a.SetNotice("warn", a.TPeek("res.folderWebIgnored"))
 	}
 	if len(accepted) == 0 {
 		return nil
@@ -654,6 +677,20 @@ func (a *AppState) PickAndAddFiles() {
 	}
 	go func() {
 		paths, err := a.Host.PickFiles()
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.post(func() { a.AddFiles(paths) })
+	}()
+}
+
+// PickAndAddFolders lets the user select whole folders directly (only in Local Agent mode).
+func (a *AppState) PickAndAddFolders() {
+	if a.Host == nil || a.Target.Peek() != string(core.TargetLocal) {
+		return
+	}
+	go func() {
+		paths, err := a.Host.PickFolders()
 		if err != nil || len(paths) == 0 {
 			return
 		}

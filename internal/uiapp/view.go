@@ -28,11 +28,17 @@ func (a *AppState) atCandidates() []atCandidate {
 	var out []atCandidate
 	for _, f := range a.Files.Get() {
 		if q == "" || strings.Contains(strings.ToLower(f.ID+" "+f.Name+" "+f.Note), q) {
+			kind := "file"
+			meta := core.FormatSize(f.Size)
+			if f.IsDir {
+				kind = "folder"
+				meta = a.T("res.folder")
+			}
 			out = append(out, atCandidate{
 				ID:    f.ID,
 				Label: f.Name,
-				Meta:  core.FormatSize(f.Size),
-				Kind:  "file",
+				Meta:  meta,
+				Kind:  kind,
 			})
 		}
 	}
@@ -455,6 +461,12 @@ func (a *AppState) topBarView() {
 		fluentSubtleBtn("AddFile", iconAdd, func() string { return a.T("res.addFile") }, func() {
 			a.PickAndAddFiles()
 		})
+		isLocalTarget := ui.NewMemo(func() bool { return a.Target.Get() == string(core.TargetLocal) })
+		ui.Show(isLocalTarget, func() {
+			fluentSubtleBtn("AddFolder", iconFolderOpen20, func() string { return a.T("res.addFolder") }, func() {
+				a.PickAndAddFolders()
+			})
+		})
 		fluentSubtleBtn("AddCorpus", iconTextAdd, func() string { return a.T("res.addCorpus") }, func() {
 			a.OpenAddCorpus()
 		})
@@ -618,7 +630,9 @@ func (a *AppState) resourceBarView() {
 				d, _ := transfer.FileData(filePath)
 				return d
 			}).Children(func() {
-				if isAudio {
+				if f.IsDir {
+					ui.Icon(iconFolderOpen20).Style(s.Size(14, 14), s.TextColor(s.Palette.Accent))
+				} else if isAudio {
 					ui.Icon(iconMic16).Style(s.Size(14, 14), s.TextColor(s.Palette.Accent))
 				} else {
 					ui.Icon(iconDocument16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
@@ -1043,7 +1057,9 @@ func (a *AppState) intentEditorView() {
 							}),
 							s.Hover(s.Background(s.Palette.SurfaceHover)),
 						).OnClick(func() { a.InsertRefAtCaret(cid) }).Children(func() {
-							if c.Kind == "file" {
+							if c.Kind == "folder" {
+								ui.Icon(iconFolderOpen20).Style(s.Size(14, 14), s.TextColor(s.Palette.Accent))
+							} else if c.Kind == "file" {
 								ui.Icon(iconDocument16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
 							} else {
 								ui.Icon(iconTextQuote16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
