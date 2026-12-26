@@ -42,4 +42,8 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" 
 # Cross-compile for macOS / Linux (CGO_ENABLED=0)
 CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o build/preface-go-darwin-arm64 .
 CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o build/preface-go-linux-amd64 .
+
+# Package installers with MyGo CLI (.deb on any OS; .dmg on macOS / GitHub Actions)
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform linux/amd64
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform darwin/universal
 ```

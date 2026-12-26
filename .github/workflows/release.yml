@@ -1,0 +1,91 @@
+name: Release Packages (.dmg / .deb / .exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: macOS (.dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build macOS Universal .app & .dmg
+        run: go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform darwin/universal,darwin/arm64 -skip-notarize
+      - name: Collect macOS artifacts
+        run: |
+          mkdir -p dist
+          cp build/darwin-universal/*.dmg dist/ || true
+          cp build/darwin-arm64/*.dmg dist/ || true
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/*.dmg
+
+  build-linux:
+    name: Linux (.deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Linux .deb package
+        run: go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform linux/amd64
+      - name: Collect Linux artifacts
+        run: |
+          mkdir -p dist
+          cp build/linux-amd64/*.deb dist/
+          cp build/linux-amd64/*.tar.gz dist/
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/*
+
+  build-windows:
+    name: Windows (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Windows portable & installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $env:CGO_ENABLED = "0"
+          go build -ldflags="-s -w -H=windowsgui" -o dist/preface-go-windows-amd64.exe .
+          go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform windows/amd64
+          Get-ChildItem build/windows-amd64/*.exe | Copy-Item -Destination dist/ -Force
+          Get-ChildItem dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/*.exe
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

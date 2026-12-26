@@ -69,9 +69,20 @@
 
 ## 快速上手
 
-### 1. 启动与呼出
+### 1. 安装与启动
 
-- 直接运行对应平台的单文件可执行程序（Windows 为 `preface-go.exe`，macOS 为 `preface-go-darwin-arm64`，Linux 为 `preface-go-linux-amd64`）。
+- **Windows**：直接运行单文件 `preface-go.exe`（或安装包）。
+- **macOS**：
+  - 使用 `.dmg` 镜像（通过 GitHub Actions 在 macOS 上自动生成）时，双击打开并将 **Preface Go.app** 拖入 `Applications` 即可；
+  - 使用 `.app.zip` 压缩包（支持 Apple Silicon + Intel Universal）时，解压后将 `Preface Go.app` 拖入「应用程序」双击打开；若首次被系统安全机制拦截，在终端执行一次：
+    ```bash
+    xattr -dr com.apple.quarantine "/Applications/Preface Go.app"
+    ```
+- **Linux (Debian / Ubuntu)**：安装标准 `.deb` 安装包后即可在应用菜单或终端启动：
+  ```bash
+  sudo apt install ./preface-go_0.5.4_amd64.deb
+  preface-go
+  ```
 - 随时按全局快捷键呼出或隐藏窗口：
   - Windows / Linux：默认 **`Ctrl + Alt + X`**
   - macOS：默认 **`⌘ Command + ⌥ Option + X`**

@@ -67,9 +67,20 @@ When working with AI Agents every day, the hardest part is rarely the Agent itse
 
 ## Quick Start
 
-### 1. Launch & Toggle
+### 1. Install & Launch
 
-- Run the standalone binary for your platform (`preface-go.exe` on Windows, `preface-go-darwin-arm64` on macOS, `preface-go-linux-amd64` on Linux).
+- **Windows**: Run the standalone `preface-go.exe` (or installer).
+- **macOS**:
+  - From a `.dmg` disk image (built automatically via GitHub Actions on macOS), open the `.dmg` and drag **Preface Go.app** into `Applications`.
+  - From the Universal `.app.zip` (Apple Silicon + Intel), unzip and move `Preface Go.app` to `Applications`. If macOS Gatekeeper blocks the first launch, run once in Terminal:
+    ```bash
+    xattr -dr com.apple.quarantine "/Applications/Preface Go.app"
+    ```
+- **Linux (Debian / Ubuntu)**: Install the `.deb` package, then launch from your application menu or terminal:
+  ```bash
+  sudo apt install ./preface-go_0.5.4_amd64.deb
+  preface-go
+  ```
 - Summon or hide the window anytime with the global shortcut:
   - Windows / Linux: **`Ctrl + Alt + X`** (default)
   - macOS: **`⌘ Command + ⌥ Option + X`** (default)
