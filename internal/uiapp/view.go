@@ -3,6 +3,7 @@ package uiapp
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -242,7 +243,26 @@ func (a *AppState) computeRefRanges(text string) []ui.TextRange {
 	return out
 }
 
-// fluentSubtleBtn renders a clean borderless Fluent subtle button.
+var (
+	animHover = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 95 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+	})
+	animPanel = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut},
+	})
+	animPopup = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 110 * time.Millisecond, Ease: ui.EaseOut},
+	})
+	animBar = ui.Animate(&ui.Transition{
+		Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut},
+		Colors:    true,
+		Opacity:   true,
+		Size:      true,
+	})
+)
+
+// fluentSubtleBtn renders a clean borderless Fluent subtle button with smooth GPU hover fade.
 func fluentSubtleBtn(label string, icon *ui.SVG, textFn func() string, onClick func()) ui.Element {
 	btn := ui.Button("").Label(label).Style(
 		s.PaddingX(8),
@@ -253,6 +273,7 @@ func fluentSubtleBtn(label string, icon *ui.SVG, textFn func() string, onClick f
 		s.Background(s.Transparent),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		animHover,
 	).OnClick(onClick)
 	btn.Children(func() {
 		if icon != nil {
@@ -265,7 +286,7 @@ func fluentSubtleBtn(label string, icon *ui.SVG, textFn func() string, onClick f
 	return btn
 }
 
-// fluentOutlineBtn renders a standard Windows 11 Fluent secondary button.
+// fluentOutlineBtn renders a standard Windows 11 Fluent secondary button with smooth GPU hover fade.
 func fluentOutlineBtn(label string, icon *ui.SVG, textFn func() string, onClick func()) ui.Element {
 	btn := ui.Button("").Label(label).Style(
 		s.PaddingX(11),
@@ -277,6 +298,7 @@ func fluentOutlineBtn(label string, icon *ui.SVG, textFn func() string, onClick 
 		s.Background(s.Palette.Surface),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
 		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		animHover,
 	).OnClick(onClick)
 	btn.Children(func() {
 		if icon != nil {
@@ -294,13 +316,69 @@ func (a *AppState) RootView() {
 	c := ui.Current()
 	a.PostFn = c.Post
 
-	ui.Watch(func() string { return a.IntentText.Get() }, func(_, _ string) {
+	ui.Watch(func() string { return a.IntentText.Get() }, func(val, prev string) {
+		if val != prev && strings.TrimSpace(val) != "" {
+			a.ClearUndoWindow()
+		}
 		a.updateAtState()
 		a.MarkResultStaleIfNeeded()
 		a.PersistDraft()
 	})
 	ui.Watch(func() string { return a.Target.Get() + "|" + a.Mode.Get() + "|" + a.StyleID.Get() + "|" + a.ReplyFormat.Get() }, func(_, _ string) {
 		a.PersistDraft()
+	})
+
+	// Reactive auto-save watchers for Settings (General / Model / Speech / Prompts & Styles / Prompt Library).
+	ui.Watch(func() string {
+		return fmt.Sprintf("%s|%s|%v|%v|%v|%s",
+			a.UILang.Get(), a.ThemeChoice.Get(),
+			a.AutoLaunchSig.Get(), a.AlwaysOnTop.Get(), a.ShowTokenSig.Get(),
+			a.CorpusInfoChoice.Get())
+	}, func(_, prev string) {
+		if prev == "" || a.suppressSave {
+			return
+		}
+		a.ApplyGeneralSettings()
+	})
+	ui.Watch(func() string {
+		return a.ShortcutInput.Get() + "|" + a.TransTargetInput.Get() + "|" + a.MaxQuestionsStr.Get()
+	}, func(_, prev string) {
+		if prev == "" || a.suppressSave {
+			return
+		}
+		a.debounce("general", 500*time.Millisecond, a.ApplyGeneralSettings)
+	})
+	ui.Watch(func() string {
+		return a.ProfName.Get() + "|" + a.ProfFormat.Get() + "|" + a.ProfBaseURL.Get() + "|" + a.ProfModel.Get() + "|" + a.ProfAPIKey.Get()
+	}, func(_, prev string) {
+		if prev == "" || a.suppressSave || !a.ShowSettings.Peek() {
+			return
+		}
+		a.debounce("model", 450*time.Millisecond, a.SaveCurrentProfileForm)
+	})
+	ui.Watch(func() string {
+		return a.SpeechName.Get() + "|" + a.SpeechPreset.Get() + "|" + a.SpeechBaseURL.Get() + "|" + a.SpeechModel.Get() + "|" + a.SpeechAPIType.Get() + "|" + a.SpeechLang.Get() + "|" + a.SpeechAPIKey.Get()
+	}, func(_, prev string) {
+		if prev == "" || a.suppressSave || !a.ShowSettings.Peek() {
+			return
+		}
+		a.debounce("speech", 450*time.Millisecond, a.SaveSpeechForm)
+	})
+	ui.Watch(func() string {
+		return a.StyleEditName.Get() + "\x00" + a.StyleEditText.Get() + "\x00" + a.StyleSamplesText.Get()
+	}, func(_, prev string) {
+		if prev == "" || a.suppressSave || !a.ShowSettings.Peek() {
+			return
+		}
+		a.debounce("style", 400*time.Millisecond, a.SaveSelectedStyleEdit)
+	})
+	ui.Watch(func() string {
+		return a.PromptLibTitle.Get() + "\x00" + a.PromptLibContent.Get()
+	}, func(_, prev string) {
+		if prev == "" || a.suppressSave || !a.ShowPromptLib.Peek() {
+			return
+		}
+		a.debounce("plib", 400*time.Millisecond, a.SavePromptLibItem)
 	})
 
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { a.OpenSettings(0) })
@@ -397,7 +475,7 @@ func (a *AppState) topBarView() {
 			}).Label("ModelSelect").OnClick(func() {})
 		})
 
-		// Style selector
+		// Style selector (always includes user-created custom styles)
 		styleIDs := ui.NewMemoFunc(func() []string {
 			var ids []string
 			for _, it := range a.StyleItems.Get() {
@@ -416,14 +494,16 @@ func (a *AppState) topBarView() {
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string { return a.T("top.style") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 			ui.SelectNamed(a.StyleID, styleIDs, func(id string) string {
-				if st, ok := core.FindBuiltinStyle(id); ok {
-					if a.UILang.Get() == "en" {
-						return st.NameEn
-					}
-					return st.NameZh
-				}
 				for _, it := range a.StyleItems.Get() {
 					if it.ID == id {
+						if it.Builtin {
+							if st, ok := core.FindBuiltinStyle(id); ok {
+								if a.UILang.Get() == "en" {
+									return st.NameEn
+								}
+								return st.NameZh
+							}
+						}
 						return it.Name
 					}
 				}
@@ -651,6 +731,9 @@ func (a *AppState) noticeBarView() {
 					return tok.NoticeInfoBg
 				}
 			}),
+			s.Enter(s.Opacity(0), s.Collapse(true)),
+			s.Exit(s.Opacity(0), s.Collapse(true)),
+			animBar,
 		).Children(func() {
 			ui.Box().Style(s.Size(16, 16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				isWarn := ui.NewMemo(func() bool { return a.NoticeKind.Get() == "warn" })
@@ -784,11 +867,16 @@ func (a *AppState) editorAreaView() {
 
 			ui.Spacer()
 
-			// Clear / Undo Clear aligned right in the tab row (exact Electron placement!)
+			// Clear / 10-second Undo Clear countdown aligned right in the tab row
 			ui.Show(a.CanUndoClear, func() {
-				fluentSubtleBtn("UndoClear", iconUndo16, func() string { return a.T("top.undoClear") }, func() {
+				fluentSubtleBtn("UndoClear", iconUndo16, func() string {
+					if sec := a.ClearUndoSeconds.Get(); sec > 0 {
+						return a.T("top.undoClearSec", "sec", fmt.Sprintf("%d", sec))
+					}
+					return a.T("top.undoClear")
+				}, func() {
 					a.UndoClear()
-				}).Style(s.PaddingY(4))
+				}).Style(s.PaddingY(4), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
 			}, func() {
 				fluentSubtleBtn("ClearDraft", iconDelete16, func() string { return a.T("top.clear") }, func() {
 					a.ClearDraft()
@@ -920,6 +1008,9 @@ func (a *AppState) intentEditorView() {
 					s.BorderWidth(1),
 					s.BorderColor(s.Palette.Border),
 					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.28)}),
+					s.Enter(s.Opacity(0), s.Y(-4), s.Scale(0.98)),
+					s.Exit(s.Opacity(0), s.Y(-2)),
+					animPopup,
 				).Children(func() {
 					ui.For(candsMemo, func(c atCandidate) string { return c.ID }, func(c atCandidate) {
 						cid := c.ID
@@ -1169,6 +1260,9 @@ func (a *AppState) clarifyPanelView() {
 			s.BorderWidth(1),
 			s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).AccentBorder }),
 			s.MaxHeight(260),
+			s.Enter(s.Opacity(0), s.Collapse(true)),
+			s.Exit(s.Opacity(0), s.Collapse(true)),
+			animBar,
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return a.T("clarify.title") }).Style(s.FontWeight(s.Semibold), s.FontSize(13.5))

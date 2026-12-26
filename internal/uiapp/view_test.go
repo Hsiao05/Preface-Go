@@ -163,6 +163,48 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	if len(app.SpeechProfiles.Peek()) < 2 {
 		t.Fatalf("expected speech profile capsule created, got %d", len(app.SpeechProfiles.Peek()))
 	}
+
+	// 11. Verify Undo Clear automatically reverts when user types new text
+	app.IntentText.Set("准备清空的内容")
+	app.ClearDraft()
+	if !app.CanUndoClear.Peek() {
+		t.Fatalf("expected CanUndoClear true right after ClearDraft")
+	}
+	app.IntentText.Set("开始输入新内容")
+	tt.Frame()
+	if app.CanUndoClear.Peek() {
+		t.Fatalf("expected CanUndoClear to clear automatically when user starts typing")
+	}
+
+	// 12. Verify custom style creation, renaming, and TopBar availability
+	cid := app.NewCustomStyle()
+	app.StyleEditName.Set("学术评审")
+	app.StyleEditText.Set("请使用严谨学术语气")
+	app.SaveSelectedStyleEdit()
+	foundCustom := false
+	for _, it := range app.StyleItems.Peek() {
+		if it.ID == cid && !it.Builtin && it.Name == "学术评审" {
+			foundCustom = true
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("expected custom style saved cleanly")
+	}
+	app.DeleteSelectedStyle()
+	for _, it := range app.StyleItems.Peek() {
+		if it.ID == cid {
+			t.Fatalf("expected custom style deleted")
+		}
+	}
+
+	// 13. Verify toggling DarkMode while Settings dialog is open works cleanly (reactive background)
+	app.OpenSettings(0)
+	tt.Frame()
+	app.DarkMode.Set(false)
+	tt.Frame()
+	app.DarkMode.Set(true)
+	tt.Frame()
+	app.ShowSettings.Set(false)
 }
 
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {

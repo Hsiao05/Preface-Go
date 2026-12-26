@@ -24,6 +24,7 @@ var catalog = map[string][2]string{
 	"top.pin":            {"置顶", "Pin"},
 	"top.clear":          {"清空", "Clear"},
 	"top.undoClear":      {"撤销清空", "Undo Clear"},
+	"top.undoClearSec":   {"撤销 ({sec}s)", "Undo ({sec}s)"},
 	"top.noModel":        {"未配置", "Not configured"},
 
 	// Resource Bar
@@ -172,6 +173,15 @@ var catalog = map[string][2]string{
 	"settings.historyEmpty":   {"暂无历史草稿快照", "No draft snapshots yet"},
 	"settings.historyRestore": {"恢复", "Restore"},
 	"settings.historyClear":   {"清空历史", "Clear History"},
+	"settings.autoSaved":      {"已自动保存", "Auto-saved"},
+	"settings.styleNew":       {"新建风格", "New Style"},
+	"settings.styleDuplicate": {"复制为风格", "Duplicate Style"},
+	"settings.styleName":      {"风格名称", "Style Name"},
+	"settings.styleSamples":   {"风格样本（每段用单独一行 --- 分隔）", "Style Samples (separate with --- on its own line)"},
+	"settings.styleCustomTag": {"自定义", "Custom"},
+	"settings.styleLockedTag": {"锁定", "Locked"},
+	"settings.styleNewName":   {"自定义风格", "Custom Style"},
+	"settings.styleCopySuffix": {"副本", "Copy"},
 	"settings.promptReset":    {"恢复默认", "Reset Default"},
 	"settings.promptSave":     {"保存修改", "Save Changes"},
 	"settings.aboutDesc":      {"序 · Preface Go —— 纯 Go 原生 GPU 界面重构版，低占用、零 WebView、兼容 Windows / macOS / Linux。", "Preface Go — Pure Go GPU-rendered Native UI rewrite: low footprint, zero WebView, Windows / macOS / Linux."},

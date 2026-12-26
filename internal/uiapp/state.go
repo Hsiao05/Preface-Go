@@ -101,10 +101,11 @@ type AppState struct {
 	BusyStatus   *ui.Signal[string]
 	Recording    *ui.Signal[bool]
 	RecordLevel  *ui.Signal[float32]
-	NoticeText   *ui.Signal[string]
-	NoticeKind   *ui.Signal[string] // info | warn | error
-	CopyFlash    *ui.Signal[bool]
-	CanUndoClear *ui.Signal[bool]
+	NoticeText       *ui.Signal[string]
+	NoticeKind       *ui.Signal[string] // info | warn | error
+	CopyFlash        *ui.Signal[bool]
+	CanUndoClear     *ui.Signal[bool]
+	ClearUndoSeconds *ui.Signal[int]
 
 	// Dialog Open Signals & Editors
 	ShowSettings      *ui.Signal[bool]
@@ -164,7 +165,13 @@ type AppState struct {
 	SpeechTestMsg    *ui.Signal[string]
 	StyleItems       *ui.Signal[[]store.StyleItem]
 	SelectedStyleID  *ui.Signal[string]
+	StyleEditName    *ui.Signal[string]
 	StyleEditText    *ui.Signal[string]
+	StyleSamplesText *ui.Signal[string]
+	StyleIsCustom    *ui.Signal[bool]
+	StyleIsStyleKind *ui.Signal[bool]
+	StyleSaveMsg     *ui.Signal[string]
+	GeneralSaveMsg   *ui.Signal[string]
 	HistorySnaps     *ui.Signal[[]store.DraftSnapshot]
 	ShortcutInput    *ui.Signal[string]
 	TransTargetInput *ui.Signal[string]
@@ -174,9 +181,13 @@ type AppState struct {
 	CorpusInfoChoice *ui.Signal[string]
 	MaxQuestionsStr  *ui.Signal[string]
 
-	mu         sync.Mutex
-	cancelRun  context.CancelFunc
-	draftEpoch uint64
+	mu           sync.Mutex
+	cancelRun    context.CancelFunc
+	draftEpoch   uint64
+	undoGen      uint64
+	undoTimer    *time.Timer
+	debounceMap  map[string]*time.Timer
+	suppressSave bool
 }
 
 // NewAppState hydrates reactive signals from Store.
@@ -199,8 +210,6 @@ func NewAppState(st *store.Store, host Host) *AppState {
 			dark = host.SystemDark()
 		}
 	}
-
-	_, hasPrev := st.LoadPreviousDraft()
 
 	target := string(draft.Target)
 	if target == "" {
@@ -276,7 +285,8 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		NoticeText:       ui.NewSignal(""),
 		NoticeKind:       ui.NewSignal("info"),
 		CopyFlash:        ui.NewSignal(false),
-		CanUndoClear:     ui.NewSignal(hasPrev),
+		CanUndoClear:     ui.NewSignal(false), // only active during the 10s window right after Clear
+		ClearUndoSeconds: ui.NewSignal(0),
 		ShowSettings:     ui.NewSignal(false),
 		SettingsTab:      ui.NewSignal(0),
 		ShowPromptLib:    ui.NewSignal(false),
@@ -324,7 +334,13 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		SpeechTestMsg:    ui.NewSignal(""),
 		StyleItems:       ui.NewSignalFunc(sf.Items, nil),
 		SelectedStyleID:  ui.NewSignal("role"),
+		StyleEditName:    ui.NewSignal(""),
 		StyleEditText:    ui.NewSignal(""),
+		StyleSamplesText: ui.NewSignal(""),
+		StyleIsCustom:    ui.NewSignal(false),
+		StyleIsStyleKind: ui.NewSignal(false),
+		StyleSaveMsg:     ui.NewSignal(""),
+		GeneralSaveMsg:   ui.NewSignal(""),
 		HistorySnaps:     ui.NewSignalFunc([]store.DraftSnapshot(nil), nil),
 		ShortcutInput:    ui.NewSignal(cfg.Shortcut),
 		TransTargetInput: ui.NewSignal(cfg.TranslationTarget),
@@ -349,7 +365,81 @@ func NewAppState(st *store.Store, host Host) *AppState {
 	stApp.loadSelectedProfileForm(pf)
 	stApp.loadSelectedSpeechForm(spf)
 	stApp.loadSelectedStyleForm("role")
+	stApp.debounceMap = make(map[string]*time.Timer)
 	return stApp
+}
+
+// debounce runs fn after delay d, canceling any earlier pending call with the same key.
+func (a *AppState) debounce(key string, d time.Duration, fn func()) {
+	a.mu.Lock()
+	if a.debounceMap == nil {
+		a.debounceMap = make(map[string]*time.Timer)
+	}
+	if old, ok := a.debounceMap[key]; ok {
+		old.Stop()
+	}
+	a.debounceMap[key] = time.AfterFunc(d, func() {
+		a.post(fn)
+	})
+	a.mu.Unlock()
+}
+
+// ClearUndoWindow cancels any active Undo Clear countdown and switches back to the Clear icon.
+func (a *AppState) ClearUndoWindow() {
+	a.mu.Lock()
+	a.undoGen++
+	if a.undoTimer != nil {
+		a.undoTimer.Stop()
+		a.undoTimer = nil
+	}
+	a.mu.Unlock()
+	if a.CanUndoClear.Peek() {
+		a.CanUndoClear.Set(false)
+	}
+	if a.ClearUndoSeconds.Peek() != 0 {
+		a.ClearUndoSeconds.Set(0)
+	}
+}
+
+func (a *AppState) startUndoWindow() {
+	a.mu.Lock()
+	a.undoGen++
+	gen := a.undoGen
+	if a.undoTimer != nil {
+		a.undoTimer.Stop()
+	}
+	a.mu.Unlock()
+
+	a.ClearUndoSeconds.Set(10)
+	a.CanUndoClear.Set(true)
+
+	var tick func(left int)
+	tick = func(left int) {
+		a.mu.Lock()
+		if a.undoGen != gen {
+			a.mu.Unlock()
+			return
+		}
+		a.undoTimer = time.AfterFunc(1*time.Second, func() {
+			a.post(func() {
+				a.mu.Lock()
+				if a.undoGen != gen {
+					a.mu.Unlock()
+					return
+				}
+				a.mu.Unlock()
+				next := left - 1
+				if next <= 0 {
+					a.ClearUndoWindow()
+					return
+				}
+				a.ClearUndoSeconds.Set(next)
+				tick(next)
+			})
+		})
+		a.mu.Unlock()
+	}
+	tick(10)
 }
 
 func (a *AppState) T(key string, params ...string) string {
@@ -471,6 +561,7 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 	}
 	a.NextFileNo = alloc.NextFileNo
 	a.Files.Set(append(append([]core.FileResource(nil), existing...), accepted...))
+	a.ClearUndoWindow()
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
 	return accepted
@@ -620,6 +711,7 @@ func (a *AppState) SaveCorpusModal() {
 	}
 	a.Corpora.Set(corpora)
 	a.ShowCorpusModal.Set(false)
+	a.ClearUndoWindow()
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
 }
@@ -713,19 +805,20 @@ func (a *AppState) ClearDraft() {
 	a.CancelActiveRun()
 	_ = a.Store.SavePreviousDraft(cur)
 	_ = a.Store.SaveSnapshot(cur)
-	a.CanUndoClear.Set(true)
 	a.loadDraftIntoSignals(core.CreateDraft(core.NewDraftID(time.Now())))
+	a.startUndoWindow()
 	a.PersistDraft()
 }
 
 func (a *AppState) UndoClear() {
 	prev, ok := a.Store.LoadPreviousDraft()
 	if !ok || prev == nil {
+		a.ClearUndoWindow()
 		return
 	}
 	a.CancelActiveRun()
+	a.ClearUndoWindow()
 	a.loadDraftIntoSignals(*prev)
-	a.CanUndoClear.Set(false)
 	a.PersistDraft()
 }
 
@@ -1656,6 +1749,9 @@ func (a *AppState) OpenSettings(tab int) {
 }
 
 func (a *AppState) loadSelectedProfileForm(pf store.ProfilesFile) {
+	a.suppressSave = true
+	defer func() { a.suppressSave = false }()
+
 	var p *store.ModelProfile
 	if pf.CurrentID != nil {
 		for i := range pf.Profiles {
@@ -1697,6 +1793,7 @@ func (a *AppState) SelectProfile(id string) {
 }
 
 func (a *AppState) NewProfile() {
+	a.suppressSave = true
 	id := fmt.Sprintf("prof_%d", time.Now().UnixMilli())
 	a.SelectedProfID.Set(id)
 	a.ProfName.Set("New Model")
@@ -1706,6 +1803,8 @@ func (a *AppState) NewProfile() {
 	a.ProfAPIKey.Set("")
 	a.ProfHasKey.Set(false)
 	a.ProfTestMsg.Set("")
+	a.suppressSave = false
+	a.SaveCurrentProfileForm()
 }
 
 func (a *AppState) SaveCurrentProfileForm() {
@@ -1736,10 +1835,12 @@ func (a *AppState) SaveCurrentProfileForm() {
 			a.ProfTestMsg.Set(err.Error())
 			return
 		}
+		a.suppressSave = true
 		a.ProfAPIKey.Set("")
+		a.suppressSave = false
 		a.ProfHasKey.Set(true)
 	}
-	a.ProfTestMsg.Set("已保存 / Saved")
+	a.ProfTestMsg.Set(a.TPeek("settings.autoSaved"))
 }
 
 func (a *AppState) DeleteSelectedProfile() {
@@ -1773,6 +1874,9 @@ func (a *AppState) TestCurrentProfile() {
 }
 
 func (a *AppState) loadSelectedSpeechForm(sf store.SpeechProfilesFile) {
+	a.suppressSave = true
+	defer func() { a.suppressSave = false }()
+
 	var p *store.SpeechProfile
 	if sf.CurrentID != nil {
 		for i := range sf.Profiles {
@@ -1818,6 +1922,7 @@ func (a *AppState) SelectSpeechProfile(id string) {
 }
 
 func (a *AppState) NewSpeechProfile() {
+	a.suppressSave = true
 	id := fmt.Sprintf("sp_%d", time.Now().UnixMilli())
 	a.SelectedSpeechID.Set(id)
 	a.SpeechName.Set("新语音服务")
@@ -1829,6 +1934,8 @@ func (a *AppState) NewSpeechProfile() {
 	a.SpeechAPIKey.Set("")
 	a.SpeechHasKey.Set(false)
 	a.SpeechTestMsg.Set("")
+	a.suppressSave = false
+	a.SaveSpeechForm()
 }
 
 func (a *AppState) DeleteSpeechProfile(id string) {
@@ -1875,10 +1982,12 @@ func (a *AppState) SaveSpeechForm() {
 			a.SpeechTestMsg.Set(err.Error())
 			return
 		}
+		a.suppressSave = true
 		a.SpeechAPIKey.Set("")
+		a.suppressSave = false
 		a.SpeechHasKey.Set(true)
 	}
-	a.SpeechTestMsg.Set("已保存 / Saved")
+	a.SpeechTestMsg.Set(a.TPeek("settings.autoSaved"))
 }
 
 func (a *AppState) ApplySpeechPreset(presetID string) {
@@ -1931,13 +2040,33 @@ func (a *AppState) ApplyGeneralSettings() {
 		}
 		a.Host.RefreshTrayLanguage(cfg.UILanguage)
 	}
+	a.GeneralSaveMsg.Set(a.TPeek("settings.autoSaved"))
+}
+
+func splitStyleSamples(raw string) []string {
+	parts := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n---\n")
+	var out []string
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (a *AppState) loadSelectedStyleForm(id string) {
+	a.suppressSave = true
+	defer func() { a.suppressSave = false }()
+
 	a.SelectedStyleID.Set(id)
+	a.StyleSaveMsg.Set("")
 	for _, it := range a.StyleItems.Peek() {
 		if it.ID == id {
+			a.StyleEditName.Set(it.Name)
 			a.StyleEditText.Set(it.Text)
+			a.StyleSamplesText.Set(strings.Join(it.Samples, "\n---\n"))
+			a.StyleIsCustom.Set(!it.Builtin)
+			a.StyleIsStyleKind.Set(it.Kind == "style")
 			return
 		}
 	}
@@ -1945,21 +2074,114 @@ func (a *AppState) loadSelectedStyleForm(id string) {
 
 func (a *AppState) SaveSelectedStyleEdit() {
 	id := a.SelectedStyleID.Peek()
-	if id == "protocol" {
+	if id == "" || id == "protocol" {
 		return
 	}
 	items := append([]store.StyleItem(nil), a.StyleItems.Peek()...)
 	for i := range items {
 		if items[i].ID == id {
 			items[i].Text = a.StyleEditText.Peek()
+			if !items[i].Builtin {
+				if n := strings.TrimSpace(a.StyleEditName.Peek()); n != "" {
+					items[i].Name = n
+				}
+			}
+			if items[i].Kind == "style" {
+				items[i].Samples = splitStyleSamples(a.StyleSamplesText.Peek())
+			}
 			if items[i].Builtin {
-				items[i].Edited = true
+				if def, ok := core.BuiltinBlocks[id]; ok {
+					items[i].Edited = items[i].Text != def
+				} else if def, ok := core.BuiltinTemplates[id]; ok {
+					items[i].Edited = items[i].Text != def
+				} else if st, ok := core.FindBuiltinStyle(id); ok {
+					items[i].Edited = items[i].Text != st.Text
+				} else if id == "extra" {
+					items[i].Edited = items[i].Text != ""
+				}
 			}
 			break
 		}
 	}
 	a.StyleItems.Set(items)
 	_ = a.Store.SaveStyles(store.StylesFile{Items: items})
+	a.StyleSaveMsg.Set(a.TPeek("settings.autoSaved"))
+}
+
+// NewCustomStyle creates a new custom expression style that immediately appears in the TopBar dropdown.
+func (a *AppState) NewCustomStyle() string {
+	id := fmt.Sprintf("style_%d", time.Now().UnixMilli())
+	name := a.TPeek("settings.styleNewName")
+	item := store.StyleItem{
+		ID:      id,
+		Kind:    "style",
+		Name:    name,
+		Builtin: false,
+		Edited:  false,
+		Text:    "请按我要求的语气与结构改写提示词。",
+		Samples: []string{},
+	}
+	items := append(append([]store.StyleItem(nil), a.StyleItems.Peek()...), item)
+	a.StyleItems.Set(items)
+	_ = a.Store.SaveStyles(store.StylesFile{Items: items})
+	a.loadSelectedStyleForm(id)
+	a.StyleSaveMsg.Set(a.TPeek("settings.autoSaved"))
+	return id
+}
+
+// DuplicateSelectedStyle copies the selected style into a new editable custom style.
+func (a *AppState) DuplicateSelectedStyle() string {
+	curID := a.SelectedStyleID.Peek()
+	var src *store.StyleItem
+	for _, it := range a.StyleItems.Peek() {
+		if it.ID == curID && it.Kind == "style" {
+			cp := it
+			src = &cp
+			break
+		}
+	}
+	if src == nil {
+		return a.NewCustomStyle()
+	}
+	id := fmt.Sprintf("style_%d", time.Now().UnixMilli())
+	item := store.StyleItem{
+		ID:      id,
+		Kind:    "style",
+		Name:    fmt.Sprintf("%s · %s", src.Name, a.TPeek("settings.styleCopySuffix")),
+		Builtin: false,
+		Text:    src.Text,
+		Samples: append([]string(nil), src.Samples...),
+	}
+	items := append(append([]store.StyleItem(nil), a.StyleItems.Peek()...), item)
+	a.StyleItems.Set(items)
+	_ = a.Store.SaveStyles(store.StylesFile{Items: items})
+	a.loadSelectedStyleForm(id)
+	a.StyleSaveMsg.Set(a.TPeek("settings.autoSaved"))
+	return id
+}
+
+// DeleteSelectedStyle deletes a user-created custom style (built-in items cannot be deleted).
+func (a *AppState) DeleteSelectedStyle() {
+	id := a.SelectedStyleID.Peek()
+	items := a.StyleItems.Peek()
+	next := make([]store.StyleItem, 0, len(items))
+	deleted := false
+	for _, it := range items {
+		if it.ID == id && !it.Builtin {
+			deleted = true
+			continue
+		}
+		next = append(next, it)
+	}
+	if !deleted {
+		return
+	}
+	a.StyleItems.Set(next)
+	_ = a.Store.SaveStyles(store.StylesFile{Items: next})
+	if a.StyleID.Peek() == id {
+		a.StyleID.Set(core.DefaultStyleID)
+	}
+	a.loadSelectedStyleForm(core.DefaultStyleID)
 }
 
 func (a *AppState) ResetSelectedStyle() {
@@ -1978,12 +2200,19 @@ func (a *AppState) ResetSelectedStyle() {
 			}
 			items[i].Edited = false
 			items[i].BuiltinVersion = core.BuiltinVersions[id]
+			if items[i].Kind == "style" {
+				items[i].Samples = []string{}
+			}
+			a.suppressSave = true
 			a.StyleEditText.Set(items[i].Text)
+			a.StyleSamplesText.Set("")
+			a.suppressSave = false
 			break
 		}
 	}
 	a.StyleItems.Set(items)
 	_ = a.Store.SaveStyles(store.StylesFile{Items: items})
+	a.StyleSaveMsg.Set(a.TPeek("settings.autoSaved"))
 }
 
 func (a *AppState) ImportFromElectron() {

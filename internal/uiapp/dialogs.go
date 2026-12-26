@@ -13,24 +13,28 @@ import (
 	"preface-go/internal/store"
 )
 
-func modalPanelStyle(dark bool, width float32) s.Attr {
-	tok := TokensFor(dark)
+// modalPanelStyle returns fully REACTIVE Fluent modal styling + crisp GPU enter/exit animation.
+// Never pass a static a.DarkMode.Get() boolean here, or open dialogs stay stuck on the old theme!
+func (a *AppState) modalPanelStyle(width float32) s.Attr {
 	return s.Of(
 		s.Width(width),
 		s.MaxHeight(640),
 		s.Padding(18),
 		s.Gap(12),
-		s.Radius(tok.CardRadius),
-		s.Background(tok.CardBg),
+		s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CardRadius }),
+		s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).CardBg }),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),
 		s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(0, 0, 0, 0.30)}),
+		s.Enter(s.Opacity(0), s.Scale(0.97), s.Y(6)),
+		s.Exit(s.Opacity(0), s.Scale(0.98), s.Y(4)),
+		animPanel,
 	)
 }
 
 func (a *AppState) corpusDialogView() {
 	ui.Dialog(a.ShowCorpusModal, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 560))
+		panel.Style(a.modalPanelStyle(560))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			titleKey := "corpus.addTitle"
 			if a.CorpusEditID != "" {
@@ -84,7 +88,7 @@ func (a *AppState) corpusDialogView() {
 
 func (a *AppState) fileDialogView() {
 	ui.Dialog(a.ShowFileModal, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 500))
+		panel.Style(a.modalPanelStyle(500))
 		fid := a.FileEditID.Peek()
 		var file *core.FileResource
 		for _, f := range a.Files.Peek() {
@@ -143,7 +147,7 @@ func (a *AppState) fileDialogView() {
 
 func (a *AppState) audioTranscribeDialogView() {
 	ui.Dialog(a.ShowAudioModal, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 540))
+		panel.Style(a.modalPanelStyle(540))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return a.T("audio.title") }).Style(s.FontSize(15), s.FontWeight(s.Semibold))
@@ -193,7 +197,7 @@ func (a *AppState) audioTranscribeDialogView() {
 
 func (a *AppState) promptLibraryDialogView() {
 	ui.Dialog(a.ShowPromptLib, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 760))
+		panel.Style(a.modalPanelStyle(760))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -292,7 +296,7 @@ func (a *AppState) promptLibraryDialogView() {
 
 func (a *AppState) copyIssuesDialogView() {
 	ui.Dialog(a.ShowCopyIssues, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 500))
+		panel.Style(a.modalPanelStyle(500))
 		check := a.CopyIssues.Peek()
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			ui.Text(func() string { return a.T("copy.issuesTitle") }).Style(s.FontSize(15), s.FontWeight(s.Semibold))
@@ -333,7 +337,7 @@ func (a *AppState) copyIssuesDialogView() {
 
 func (a *AppState) protectedReplaceDialogView() {
 	ui.Dialog(a.ShowProtectedDlg, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 520))
+		panel.Style(a.modalPanelStyle(520))
 		pending := a.PendingReplace.Peek()
 		if pending == nil {
 			a.ShowProtectedDlg.Set(false)
@@ -363,7 +367,7 @@ func (a *AppState) protectedReplaceDialogView() {
 
 func (a *AppState) uploadListDialogView() {
 	ui.Dialog(a.ShowUploadList, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 520))
+		panel.Style(a.modalPanelStyle(520))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			ui.Text(func() string { return a.T("uploads.title") }).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 			ui.Text(func() string { return a.T("uploads.hint") }).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
@@ -408,7 +412,7 @@ func (a *AppState) uploadListDialogView() {
 
 func (a *AppState) settingsDialogView() {
 	ui.Dialog(a.ShowSettings, func(panel ui.Element) {
-		panel.Style(modalPanelStyle(a.DarkMode.Get(), 780))
+		panel.Style(a.modalPanelStyle(780))
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -499,18 +503,21 @@ func (a *AppState) settingsGeneralTab() {
 			ui.TextInput(a.MaxQuestionsStr).Style(s.Width(80))
 		})
 		ui.Row().Style(s.Gap(18), s.Wrap(true)).Children(func() {
-			ui.Switch(a.AutoLaunchSig, a.TPeek("settings.autoLaunch"))
-			ui.Switch(a.AlwaysOnTop, a.TPeek("settings.alwaysOnTop"))
-			ui.Switch(a.ShowTokenSig, a.TPeek("settings.showTokens"))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Switch(a.AutoLaunchSig, "")
+				ui.Text(func() string { return a.T("settings.autoLaunch") }).Style(s.FontSize(13))
+			})
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Switch(a.AlwaysOnTop, "")
+				ui.Text(func() string { return a.T("settings.alwaysOnTop") }).Style(s.FontSize(13))
+			})
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Switch(a.ShowTokenSig, "")
+				ui.Text(func() string { return a.T("settings.showTokens") }).Style(s.FontSize(13))
+			})
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.PrimaryButton(func() string { return a.T("corpus.save") }).Label("SaveGeneralSettings").OnClick(func() {
-				a.ApplyGeneralSettings()
-				a.SetNotice("info", "通用设置已保存 / General settings saved")
-			})
-			fluentOutlineBtn("ImportElectron", iconArrowSync16, func() string { return a.T("settings.importElectron") }, func() {
-				a.ImportFromElectron()
-			})
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+			ui.Text(a.GeneralSaveMsg).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 }
@@ -624,9 +631,9 @@ func (a *AppState) settingsModelTab() {
 		})
 
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.PrimaryButton(func() string { return a.T("settings.saveProfile") }).OnClick(func() { a.SaveCurrentProfileForm() })
 			fluentOutlineBtn("TestLLM", iconCheck16, func() string { return a.T("settings.testConn") }, func() { a.TestCurrentProfile() })
 			fluentOutlineBtn("DeleteLLM", iconDelete16, func() string { return a.T("settings.deleteProfile") }, func() { a.DeleteSelectedProfile() })
+			ui.Spacer()
 			ui.Text(a.ProfTestMsg).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
 	})
@@ -717,51 +724,108 @@ func (a *AppState) settingsSpeechTab() {
 		})
 
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.PrimaryButton(func() string { return a.T("settings.saveSpeech") }).OnClick(func() { a.SaveSpeechForm() })
 			fluentOutlineBtn("DeleteSpeech", iconDelete16, func() string { return a.T("settings.deleteProfile") }, func() {
 				a.DeleteSpeechProfile(a.SelectedSpeechID.Peek())
 			})
+			ui.Spacer()
 			ui.Text(a.SpeechTestMsg).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
 	})
 }
 
 func (a *AppState) settingsPromptsTab() {
-	ui.Row().Style(s.Width(s.Fill), s.Height(390), s.Gap(10), s.Padding(4)).Children(func() {
-		ui.ScrollView().Style(s.Width(185), s.Height(s.Fill), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Padding(6)).Children(func() {
-			ui.Column().Style(s.Gap(3)).Children(func() {
-				ui.For(a.StyleItems, func(it store.StyleItem) string { return it.ID }, func(it store.StyleItem) {
-					id := it.ID
-					sel := ui.NewMemo(func() bool { return a.SelectedStyleID.Get() == id })
-					ui.Box().Style(
-						s.Width(s.Fill),
-						s.PaddingX(8),
-						s.PaddingY(6),
-						s.Radius(4),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
-						s.When(sel, s.Background(s.Palette.Selection)),
-					).OnClick(func() { a.loadSelectedStyleForm(id) }).Children(func() {
-						ui.Text(it.Name).Style(s.FontSize(12.5))
+	ui.Column().Style(s.Width(s.Fill), s.Height(395), s.Gap(8), s.Padding(4)).Children(func() {
+		// Top bar: create / duplicate custom styles
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			fluentOutlineBtn("NewCustomStyle", iconAdd, func() string { return a.T("settings.styleNew") }, func() {
+				a.NewCustomStyle()
+			})
+			fluentOutlineBtn("DuplicateStyle", iconCopy20, func() string { return a.T("settings.styleDuplicate") }, func() {
+				a.DuplicateSelectedStyle()
+			}).Disabled(func() bool { return !a.StyleIsStyleKind.Get() })
+			ui.Spacer()
+			ui.Text(a.StyleSaveMsg).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		})
+
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
+			ui.ScrollView().Style(s.Width(195), s.Height(s.Fill), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Padding(6)).Children(func() {
+				ui.Column().Style(s.Gap(3)).Children(func() {
+					ui.For(a.StyleItems, func(it store.StyleItem) string { return it.ID }, func(it store.StyleItem) {
+						id := it.ID
+						isCustom := !it.Builtin
+						sel := ui.NewMemo(func() bool { return a.SelectedStyleID.Get() == id })
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.PaddingX(8),
+							s.PaddingY(6),
+							s.Gap(6),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Radius(4),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.When(sel, s.Background(s.Palette.Selection)),
+							animHover,
+						).OnClick(func() { a.loadSelectedStyleForm(id) }).Children(func() {
+							ui.Text(func() string {
+								for _, cur := range a.StyleItems.Get() {
+									if cur.ID == id {
+										return cur.Name
+									}
+								}
+								return it.Name
+							}).Style(s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1))
+							if isCustom {
+								ui.Text(func() string { return a.T("settings.styleCustomTag") }).Style(s.FontSize(10.5), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }), s.NoWrap(true))
+							} else if id == "protocol" {
+								ui.Text(func() string { return a.T("settings.styleLockedTag") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+							}
+						})
 					})
 				})
 			})
-		})
 
-		ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Gap(8)).Children(func() {
-			isLocked := ui.NewMemo(func() bool { return a.SelectedStyleID.Get() == "protocol" })
-			ui.TextArea(a.StyleEditText).ReadOnly(isLocked).Style(
-				s.Width(s.Fill),
-				s.Grow(1),
-				s.Padding(10),
-				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
-			)
-			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-				fluentOutlineBtn("ResetStyle", iconUndo16, func() string { return a.T("settings.promptReset") }, func() {
-					a.ResetSelectedStyle()
-				}).Disabled(isLocked)
-				ui.PrimaryButton(func() string { return a.T("settings.promptSave") }).Disabled(isLocked).OnClick(func() {
-					a.SaveSelectedStyleEdit()
+			ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Gap(8)).Children(func() {
+				// Editable name field for custom styles
+				ui.Show(a.StyleIsCustom, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(func() string { return a.T("settings.styleName") }).Style(s.FontSize(12.5), s.NoWrap(true))
+						ui.TextInput(a.StyleEditName).Style(s.Grow(1))
+					})
+				})
+
+				isLocked := ui.NewMemo(func() bool { return a.SelectedStyleID.Get() == "protocol" })
+				ui.TextArea(a.StyleEditText).ReadOnly(isLocked).Style(
+					s.Width(s.Fill),
+					s.Grow(1),
+					s.MinHeight(120),
+					s.Padding(10),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
+				)
+
+				// Style samples editor for expression styles (including "我的风格")
+				ui.Show(a.StyleIsStyleKind, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(func() string { return a.T("settings.styleSamples") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						ui.TextArea(a.StyleSamplesText).Style(
+							s.Width(s.Fill),
+							s.Height(86),
+							s.Padding(8),
+							s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
+						)
+					})
+				})
+
+				ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+					ui.Show(a.StyleIsCustom, func() {
+						fluentOutlineBtn("DeleteCustomStyle", iconDelete16, func() string { return a.T("settings.deleteProfile") }, func() {
+							a.DeleteSelectedStyle()
+						})
+					}, func() {
+						fluentOutlineBtn("ResetStyle", iconUndo16, func() string { return a.T("settings.promptReset") }, func() {
+							a.ResetSelectedStyle()
+						}).Disabled(isLocked)
+					})
 				})
 			})
 		})
@@ -810,7 +874,7 @@ func (a *AppState) settingsHistoryTab() {
 
 func (a *AppState) settingsAboutTab() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(10)).Children(func() {
-		ui.Text("序 · Preface Go  v0.5.1").Style(s.FontSize(18), s.FontWeight(s.Bold))
+		ui.Text("序 · Preface Go  v0.5.2").Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Text(func() string { return a.T("settings.aboutDesc") }).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Data directory: " + a.Store.Dir()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Engine: Go + MyGo Native UI (Fluent v9 Icons · Zero WebView · Zero CGO)").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
