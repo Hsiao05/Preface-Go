@@ -60,14 +60,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build Windows portable & installer
+      - name: Build Windows portable & installer (with embedded icon)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $env:CGO_ENABLED = "0"
-          go build -ldflags="-s -w -H=windowsgui" -o dist/preface-go-windows-amd64.exe .
           go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 build -platform windows/amd64
-          Get-ChildItem build/windows-amd64/*.exe | Copy-Item -Destination dist/ -Force
+          Copy-Item "build/windows-amd64/Preface Go.exe" "dist/preface-go-windows-amd64.exe" -Force
+          Get-ChildItem build/windows-amd64/*setup*.exe | Copy-Item -Destination dist/ -Force
           Get-ChildItem dist/
       - uses: actions/upload-artifact@v4
         with:
