@@ -107,6 +107,32 @@ func DefaultProfile(id, name string) ModelProfile {
 	}
 }
 
+// SpeechProfile represents one saved STT service capsule (API key stored in OS Secrets under speechSecretID).
+type SpeechProfile struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Preset     string `json:"preset"`
+	BaseURL    string `json:"baseUrl"`
+	Model      string `json:"model"`
+	APIType    string `json:"apiType"`
+	Language   string `json:"language"`
+	MaxSeconds int    `json:"maxSeconds"`
+}
+
+// SpeechProfilesFile stores multiple speech service configurations as capsules.
+type SpeechProfilesFile struct {
+	Profiles  []SpeechProfile `json:"profiles"`
+	CurrentID *string         `json:"currentId"`
+}
+
+// SpeechSecretKeyFor returns the OS credential key for a speech profile.
+func SpeechSecretKeyFor(id string) string {
+	if id == "" || id == "default" {
+		return SpeechSecretKey
+	}
+	return "__speech__:" + id
+}
+
 // ProfilesFile matches Electron Preface's profiles.json schema.
 type ProfilesFile struct {
 	Profiles  []ModelProfile `json:"profiles"`
@@ -339,6 +365,119 @@ func (s *Store) GetCurrentProfile() *ModelProfile {
 	for i := range pf.Profiles {
 		if pf.Profiles[i].ID == *pf.CurrentID {
 			p := pf.Profiles[i]
+			return &p
+		}
+	}
+	return nil
+}
+
+// ---------- Speech Profiles (Capsules) ----------
+
+func (s *Store) LoadSpeechProfiles() SpeechProfilesFile {
+	cfg := s.LoadSettings()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var sf SpeechProfilesFile
+	ok, err := s.readJSON("speech-profiles.json", &sf)
+	if !ok || err != nil || len(sf.Profiles) == 0 {
+		// Seed first capsule from legacy settings.speech so existing configs migrate seamlessly.
+		id := "default"
+		name := "默认语音服务"
+		for _, p := range core.SpeechPresets {
+			if p.ID == cfg.Speech.Preset {
+				name = p.NameZh
+				break
+			}
+		}
+		seeded := SpeechProfilesFile{
+			Profiles: []SpeechProfile{{
+				ID:         id,
+				Name:       name,
+				Preset:     cfg.Speech.Preset,
+				BaseURL:    cfg.Speech.BaseURL,
+				Model:      cfg.Speech.Model,
+				APIType:    cfg.Speech.APIType,
+				Language:   cfg.Speech.Language,
+				MaxSeconds: cfg.Speech.MaxSeconds,
+			}},
+			CurrentID: &id,
+		}
+		return seeded
+	}
+	if sf.CurrentID == nil || *sf.CurrentID == "" {
+		id := sf.Profiles[0].ID
+		sf.CurrentID = &id
+	}
+	return sf
+}
+
+func (s *Store) SaveSpeechProfiles(sf SpeechProfilesFile) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeJSON("speech-profiles.json", sf)
+}
+
+func (s *Store) SaveSpeechProfile(p SpeechProfile) (SpeechProfilesFile, error) {
+	sf := s.LoadSpeechProfiles()
+	found := false
+	for i := range sf.Profiles {
+		if sf.Profiles[i].ID == p.ID {
+			sf.Profiles[i] = p
+			found = true
+			break
+		}
+	}
+	if !found {
+		sf.Profiles = append(sf.Profiles, p)
+	}
+	id := p.ID
+	sf.CurrentID = &id
+	if err := s.SaveSpeechProfiles(sf); err != nil {
+		return sf, err
+	}
+	// Keep settings.speech mirrored with the active capsule for compatibility.
+	cfg := s.LoadSettings()
+	cfg.Speech = SpeechSettings{
+		Preset:     p.Preset,
+		BaseURL:    p.BaseURL,
+		Model:      p.Model,
+		APIType:    p.APIType,
+		Language:   p.Language,
+		MaxSeconds: p.MaxSeconds,
+	}
+	_ = s.SaveSettings(cfg)
+	return sf, nil
+}
+
+func (s *Store) DeleteSpeechProfile(id string) (SpeechProfilesFile, error) {
+	sf := s.LoadSpeechProfiles()
+	next := make([]SpeechProfile, 0, len(sf.Profiles))
+	for _, p := range sf.Profiles {
+		if p.ID != id {
+			next = append(next, p)
+		}
+	}
+	sf.Profiles = next
+	if sf.CurrentID != nil && *sf.CurrentID == id {
+		if len(next) > 0 {
+			nid := next[0].ID
+			sf.CurrentID = &nid
+		} else {
+			sf.CurrentID = nil
+		}
+	}
+	_ = s.secrets.Remove(SpeechSecretKeyFor(id))
+	return sf, s.SaveSpeechProfiles(sf)
+}
+
+func (s *Store) GetCurrentSpeechProfile() *SpeechProfile {
+	sf := s.LoadSpeechProfiles()
+	if sf.CurrentID == nil {
+		return nil
+	}
+	for i := range sf.Profiles {
+		if sf.Profiles[i].ID == *sf.CurrentID {
+			p := sf.Profiles[i]
 			return &p
 		}
 	}

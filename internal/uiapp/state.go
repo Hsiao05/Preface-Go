@@ -85,12 +85,16 @@ type AppState struct {
 	ActivePromptSnap *core.PromptSelection
 	FallbackStreak   int
 
-	// Autocomplete (@ref)
+	// Autocomplete (@ref) & Caret Tracking
 	IntentRef    *ui.TextAreaElement
+	IntentLines  ui.Reader[ui.TextLines]
 	AtOpen       *ui.Signal[bool]
 	AtQuery      *ui.Signal[string]
 	AtStartRune  int
 	AtSelected   *ui.Signal[int]
+	AtPopupX     *ui.Signal[float32]
+	AtPopupY     *ui.Signal[float32]
+	EditorDragOn *ui.Signal[bool]
 
 	// Transient Status
 	Busy         *ui.Signal[bool]
@@ -147,6 +151,9 @@ type AppState struct {
 	ProfAPIKey       *ui.Signal[string]
 	ProfHasKey       *ui.Signal[bool]
 	ProfTestMsg      *ui.Signal[string]
+	SpeechProfiles   *ui.Signal[[]store.SpeechProfile]
+	SelectedSpeechID *ui.Signal[string]
+	SpeechName       *ui.Signal[string]
 	SpeechPreset     *ui.Signal[string]
 	SpeechBaseURL    *ui.Signal[string]
 	SpeechModel      *ui.Signal[string]
@@ -154,6 +161,7 @@ type AppState struct {
 	SpeechLang       *ui.Signal[string]
 	SpeechAPIKey     *ui.Signal[string]
 	SpeechHasKey     *ui.Signal[bool]
+	SpeechTestMsg    *ui.Signal[string]
 	StyleItems       *ui.Signal[[]store.StyleItem]
 	SelectedStyleID  *ui.Signal[string]
 	StyleEditText    *ui.Signal[string]
@@ -177,6 +185,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 	draft := st.LoadCurrentDraft()
 	pl := st.LoadPromptLibrary()
 	pf := st.LoadProfiles()
+	spf := st.LoadSpeechProfiles()
 	sf := st.LoadStyles()
 
 	dark := false
@@ -257,6 +266,9 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		AtOpen:           ui.NewSignal(false),
 		AtQuery:          ui.NewSignal(""),
 		AtSelected:       ui.NewSignal(0),
+		AtPopupX:         ui.NewSignal(float32(14)),
+		AtPopupY:         ui.NewSignal(float32(36)),
+		EditorDragOn:     ui.NewSignal(false),
 		Busy:             ui.NewSignal(false),
 		BusyStatus:       ui.NewSignal(""),
 		Recording:        ui.NewSignal(false),
@@ -299,6 +311,9 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		ProfAPIKey:       ui.NewSignal(""),
 		ProfHasKey:       ui.NewSignal(false),
 		ProfTestMsg:      ui.NewSignal(""),
+		SpeechProfiles:   ui.NewSignalFunc(spf.Profiles, nil),
+		SelectedSpeechID: ui.NewSignal(""),
+		SpeechName:       ui.NewSignal(""),
 		SpeechPreset:     ui.NewSignal(cfg.Speech.Preset),
 		SpeechBaseURL:    ui.NewSignal(cfg.Speech.BaseURL),
 		SpeechModel:      ui.NewSignal(cfg.Speech.Model),
@@ -306,6 +321,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		SpeechLang:       ui.NewSignal(cfg.Speech.Language),
 		SpeechAPIKey:     ui.NewSignal(""),
 		SpeechHasKey:     ui.NewSignal(st.Secrets().Has(store.SpeechSecretKey)),
+		SpeechTestMsg:    ui.NewSignal(""),
 		StyleItems:       ui.NewSignalFunc(sf.Items, nil),
 		SelectedStyleID:  ui.NewSignal("role"),
 		StyleEditText:    ui.NewSignal(""),
@@ -331,6 +347,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		}
 	}
 	stApp.loadSelectedProfileForm(pf)
+	stApp.loadSelectedSpeechForm(spf)
 	stApp.loadSelectedStyleForm("role")
 	return stApp
 }
@@ -402,9 +419,9 @@ func (a *AppState) MarkResultStaleIfNeeded() {
 
 // ---------- Resources: Files & Corpora ----------
 
-func (a *AppState) AddFiles(paths []string) {
+func (a *AppState) AddFiles(paths []string) []core.FileResource {
 	if len(paths) == 0 {
-		return
+		return nil
 	}
 	existing := a.Files.Peek()
 	known := make(map[string]bool, len(existing))
@@ -438,7 +455,7 @@ func (a *AppState) AddFiles(paths []string) {
 		})
 	}
 	if len(accepted) == 0 {
-		return
+		return nil
 	}
 
 	alloc := core.AllocateIDs(core.AllocationInput{
@@ -454,6 +471,35 @@ func (a *AppState) AddFiles(paths []string) {
 	}
 	a.NextFileNo = alloc.NextFileNo
 	a.Files.Set(append(append([]core.FileResource(nil), existing...), accepted...))
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+	return accepted
+}
+
+// AddFilesAndInsertRefs adds dropped files and inserts @F1 @F2 at the current caret.
+func (a *AppState) AddFilesAndInsertRefs(paths []string) {
+	added := a.AddFiles(paths)
+	if len(added) == 0 {
+		return
+	}
+	var sb strings.Builder
+	for _, f := range added {
+		sb.WriteString("@")
+		sb.WriteString(f.ID)
+		sb.WriteByte(' ')
+	}
+	refs := sb.String()
+	if a.IntentRef != nil {
+		start, end := a.IntentRef.TextSelection()
+		a.IntentRef.ReplaceText(start, end, refs)
+		a.IntentRef.Focus()
+	} else {
+		cur := a.IntentText.Peek()
+		if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+			cur += " "
+		}
+		a.IntentText.Set(cur + refs)
+	}
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
 }
@@ -1367,6 +1413,25 @@ func (a *AppState) GeneratePromptLibTitle() {
 // ---------- Voice Recording & Audio File Transcription ----------
 
 func (a *AppState) currentSpeechConfig() (store.SpeechSettings, string, bool) {
+	if sp := a.Store.GetCurrentSpeechProfile(); sp != nil {
+		if strings.TrimSpace(sp.BaseURL) == "" || strings.TrimSpace(sp.Model) == "" {
+			a.SetNotice("warn", a.TPeek("settings.needSpeech"))
+			return store.SpeechSettings{}, "", false
+		}
+		key, err := a.Store.Secrets().Get(store.SpeechSecretKeyFor(sp.ID))
+		if err != nil || strings.TrimSpace(key) == "" {
+			a.SetNotice("warn", a.TPeek("settings.needSpeech"))
+			return store.SpeechSettings{}, "", false
+		}
+		return store.SpeechSettings{
+			Preset:     sp.Preset,
+			BaseURL:    sp.BaseURL,
+			Model:      sp.Model,
+			APIType:    sp.APIType,
+			Language:   sp.Language,
+			MaxSeconds: sp.MaxSeconds,
+		}, key, true
+	}
 	cfg := a.Settings.Peek().Speech
 	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		a.SetNotice("warn", a.TPeek("settings.needSpeech"))
@@ -1707,29 +1772,122 @@ func (a *AppState) TestCurrentProfile() {
 	}()
 }
 
-func (a *AppState) SaveSpeechForm() {
-	cfg := a.Settings.Peek()
-	cfg.Speech.Preset = a.SpeechPreset.Peek()
-	cfg.Speech.BaseURL = strings.TrimSpace(a.SpeechBaseURL.Peek())
-	cfg.Speech.Model = strings.TrimSpace(a.SpeechModel.Peek())
-	cfg.Speech.APIType = a.SpeechAPIType.Peek()
-	cfg.Speech.Language = a.SpeechLang.Peek()
-	a.Settings.Set(cfg)
-	_ = a.Store.SaveSettings(cfg)
-
-	if key := strings.TrimSpace(a.SpeechAPIKey.Peek()); key != "" {
-		if err := a.Store.Secrets().Set(store.SpeechSecretKey, key); err == nil {
-			a.SpeechAPIKey.Set("")
-			a.SpeechHasKey.Set(true)
+func (a *AppState) loadSelectedSpeechForm(sf store.SpeechProfilesFile) {
+	var p *store.SpeechProfile
+	if sf.CurrentID != nil {
+		for i := range sf.Profiles {
+			if sf.Profiles[i].ID == *sf.CurrentID {
+				p = &sf.Profiles[i]
+				break
+			}
 		}
 	}
-	a.SetNotice("info", "语音设置已保存 / Speech settings saved")
+	if p == nil && len(sf.Profiles) > 0 {
+		p = &sf.Profiles[0]
+	}
+	if p == nil {
+		a.SelectedSpeechID.Set("")
+		a.SpeechName.Set("硅基流动")
+		a.SpeechPreset.Set("siliconflow")
+		a.SpeechBaseURL.Set("https://api.siliconflow.cn/v1")
+		a.SpeechModel.Set("FunAudioLLM/SenseVoiceSmall")
+		a.SpeechAPIType.Set("transcriptions")
+		a.SpeechLang.Set("auto")
+		a.SpeechAPIKey.Set("")
+		a.SpeechHasKey.Set(false)
+		return
+	}
+	a.SelectedSpeechID.Set(p.ID)
+	a.SpeechName.Set(p.Name)
+	a.SpeechPreset.Set(p.Preset)
+	a.SpeechBaseURL.Set(p.BaseURL)
+	a.SpeechModel.Set(p.Model)
+	a.SpeechAPIType.Set(p.APIType)
+	a.SpeechLang.Set(p.Language)
+	a.SpeechAPIKey.Set("")
+	a.SpeechHasKey.Set(a.Store.Secrets().Has(store.SpeechSecretKeyFor(p.ID)))
+}
+
+func (a *AppState) SelectSpeechProfile(id string) {
+	sf := a.Store.LoadSpeechProfiles()
+	sf.CurrentID = &id
+	_ = a.Store.SaveSpeechProfiles(sf)
+	a.SpeechProfiles.Set(sf.Profiles)
+	a.loadSelectedSpeechForm(sf)
+	a.SpeechTestMsg.Set("")
+}
+
+func (a *AppState) NewSpeechProfile() {
+	id := fmt.Sprintf("sp_%d", time.Now().UnixMilli())
+	a.SelectedSpeechID.Set(id)
+	a.SpeechName.Set("新语音服务")
+	a.SpeechPreset.Set("siliconflow")
+	a.SpeechBaseURL.Set("https://api.siliconflow.cn/v1")
+	a.SpeechModel.Set("FunAudioLLM/SenseVoiceSmall")
+	a.SpeechAPIType.Set("transcriptions")
+	a.SpeechLang.Set("auto")
+	a.SpeechAPIKey.Set("")
+	a.SpeechHasKey.Set(false)
+	a.SpeechTestMsg.Set("")
+}
+
+func (a *AppState) DeleteSpeechProfile(id string) {
+	if id == "" {
+		return
+	}
+	sf, _ := a.Store.DeleteSpeechProfile(id)
+	a.SpeechProfiles.Set(sf.Profiles)
+	a.loadSelectedSpeechForm(sf)
+	a.SpeechTestMsg.Set("")
+}
+
+func (a *AppState) SaveSpeechForm() {
+	id := a.SelectedSpeechID.Peek()
+	if id == "" {
+		id = fmt.Sprintf("sp_%d", time.Now().UnixMilli())
+		a.SelectedSpeechID.Set(id)
+	}
+	name := strings.TrimSpace(a.SpeechName.Peek())
+	if name == "" {
+		name = "语音服务"
+	}
+	sp := store.SpeechProfile{
+		ID:         id,
+		Name:       name,
+		Preset:     a.SpeechPreset.Peek(),
+		BaseURL:    strings.TrimSpace(a.SpeechBaseURL.Peek()),
+		Model:      strings.TrimSpace(a.SpeechModel.Peek()),
+		APIType:    a.SpeechAPIType.Peek(),
+		Language:   a.SpeechLang.Peek(),
+		MaxSeconds: 300,
+	}
+	sf, err := a.Store.SaveSpeechProfile(sp)
+	if err != nil {
+		a.SpeechTestMsg.Set(err.Error())
+		return
+	}
+	a.SpeechProfiles.Set(sf.Profiles)
+	cfg := a.Store.LoadSettings()
+	a.Settings.Set(cfg)
+
+	if key := strings.TrimSpace(a.SpeechAPIKey.Peek()); key != "" {
+		if err := a.Store.Secrets().Set(store.SpeechSecretKeyFor(id), key); err != nil {
+			a.SpeechTestMsg.Set(err.Error())
+			return
+		}
+		a.SpeechAPIKey.Set("")
+		a.SpeechHasKey.Set(true)
+	}
+	a.SpeechTestMsg.Set("已保存 / Saved")
 }
 
 func (a *AppState) ApplySpeechPreset(presetID string) {
 	a.SpeechPreset.Set(presetID)
 	for _, p := range core.SpeechPresets {
 		if p.ID == presetID && p.ID != "custom" {
+			if strings.TrimSpace(a.SpeechName.Peek()) == "" || a.SpeechName.Peek() == "新语音服务" {
+				a.SpeechName.Set(p.NameZh)
+			}
 			a.SpeechBaseURL.Set(p.BaseURL)
 			a.SpeechModel.Set(p.Model)
 			a.SpeechAPIType.Set(p.APIType)
@@ -1854,6 +2012,9 @@ func (a *AppState) ImportFromElectron() {
 	pf := a.Store.LoadProfiles()
 	a.Profiles.Set(pf.Profiles)
 	a.loadSelectedProfileForm(pf)
+	spf := a.Store.LoadSpeechProfiles()
+	a.SpeechProfiles.Set(spf.Profiles)
+	a.loadSelectedSpeechForm(spf)
 	a.PromptLibItems.Set(a.Store.LoadPromptLibrary().Items)
 	a.StyleItems.Set(a.Store.LoadStyles().Items)
 	a.loadDraftIntoSignals(a.Store.LoadCurrentDraft())

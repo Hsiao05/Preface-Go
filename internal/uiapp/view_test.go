@@ -130,6 +130,39 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	if !tt.HasText("Optimize") {
 		t.Fatalf("expected English Optimize label after language switch")
 	}
+
+	// 8. Verify @ triggers WITHOUT preceding space (e.g. Chinese text directly before @)
+	// while skipping email prefixes (e.g. user@)
+	app.IntentText.Set("请修改@")
+	app.IntentRef.SetTextSelection(len([]rune("请修改@")), len([]rune("请修改@")))
+	app.updateAtState()
+	if !app.AtOpen.Peek() {
+		t.Fatalf("expected @ autocomplete to open after Chinese text with no space")
+	}
+	app.IntentText.Set("user@")
+	app.IntentRef.SetTextSelection(len([]rune("user@")), len([]rune("user@")))
+	app.updateAtState()
+	if app.AtOpen.Peek() {
+		t.Fatalf("expected @ autocomplete NOT to open after ASCII email prefix")
+	}
+
+	// 9. Verify drag-drop file into editor adds file AND inserts @F2
+	dropped := filepath.Join(dir, "notes.txt")
+	_ = os.WriteFile(dropped, []byte("hello"), 0o600)
+	app.IntentText.Set("请看 ")
+	app.IntentRef.SetTextSelection(len([]rune("请看 ")), len([]rune("请看 ")))
+	app.AddFilesAndInsertRefs([]string{dropped})
+	if len(app.Files.Peek()) != 2 || !strings.Contains(app.IntentText.Peek(), "@F2") {
+		t.Fatalf("expected dropped file added and @F2 inserted, got files=%d intent=%q", len(app.Files.Peek()), app.IntentText.Peek())
+	}
+
+	// 10. Verify speech profile capsules CRUD
+	app.NewSpeechProfile()
+	app.SpeechName.Set("测试百炼")
+	app.SaveSpeechForm()
+	if len(app.SpeechProfiles.Peek()) < 2 {
+		t.Fatalf("expected speech profile capsule created, got %d", len(app.SpeechProfiles.Peek()))
+	}
 }
 
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {

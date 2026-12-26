@@ -2,7 +2,7 @@
   "name": "Preface Go",
   "slug": "preface-go",
   "identifier": "com.preface.go",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "copyright": "© 2026 Preface",
   "license": "MIT",
   "icon": "resources/icon.png",

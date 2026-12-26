@@ -80,6 +80,45 @@ func TestAssemblePromptLocalAndSuffixProtection(t *testing.T) {
 	}
 }
 
+func TestAssemblePromptDynamicIntroLegend(t *testing.T) {
+	// 1. Neither files nor corpora -> no <资料说明>, no <资料清单>
+	none := AssemblePrompt(AssembleInput{Body: "你好", Target: TargetLocal})
+	if strings.Contains(none.Text, "<资料说明>") || strings.Contains(none.Text, "@F") || strings.Contains(none.Text, "@C") {
+		t.Fatalf("expected plain body with no legend when empty, got:\n%s", none.Text)
+	}
+
+	// 2. Files only -> mentions @F only, never @C
+	filesOnly := AssemblePrompt(AssembleInput{
+		Files:  []FileResource{{ID: "F1", Name: "a.md", Path: "/a.md", Permission: PermEditable}},
+		Body:   "检查 @F1",
+		Target: TargetLocal,
+	})
+	if !strings.Contains(filesOnly.Text, "@F") || strings.Contains(filesOnly.Text, "@C") || strings.Contains(filesOnly.Text, "语料") {
+		t.Fatalf("files-only intro must mention @F only, got:\n%s", filesOnly.Text)
+	}
+
+	// 3. Corpora only -> mentions @C only, never @F
+	corporaOnly := AssemblePrompt(AssembleInput{
+		Corpora: []CorpusResource{{ID: "C1", Title: "笔记", Content: "内容"}},
+		Body:    "参考 @C1",
+		Target:  TargetLocal,
+	})
+	if !strings.Contains(corporaOnly.Text, "@C") || strings.Contains(corporaOnly.Text, "@F") || strings.Contains(corporaOnly.Text, "清单里的文件") {
+		t.Fatalf("corpora-only intro must mention @C only, got:\n%s", corporaOnly.Text)
+	}
+
+	// 4. Both -> mentions both @F and @C
+	both := AssemblePrompt(AssembleInput{
+		Files:   []FileResource{{ID: "F1", Name: "a.md", Path: "/a.md", Permission: PermEditable}},
+		Corpora: []CorpusResource{{ID: "C1", Title: "笔记", Content: "内容"}},
+		Body:    "结合 @F1 与 @C1",
+		Target:  TargetLocal,
+	})
+	if !strings.Contains(both.Text, "@F") || !strings.Contains(both.Text, "@C") {
+		t.Fatalf("combined intro must mention both @F and @C, got:\n%s", both.Text)
+	}
+}
+
 func TestAssemblePromptWebDuplicateWarning(t *testing.T) {
 	res := AssemblePrompt(AssembleInput{
 		Files: []FileResource{

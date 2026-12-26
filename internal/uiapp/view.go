@@ -3,6 +3,7 @@ package uiapp
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
@@ -11,11 +12,13 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"preface-go/internal/core"
+	"preface-go/internal/store"
 )
 
 type atCandidate struct {
 	ID    string
 	Label string
+	Meta  string
 	Kind  string // "file" | "corpus"
 }
 
@@ -23,9 +26,13 @@ func (a *AppState) atCandidates() []atCandidate {
 	q := strings.ToLower(strings.TrimSpace(a.AtQuery.Get()))
 	var out []atCandidate
 	for _, f := range a.Files.Get() {
-		lbl := fmt.Sprintf("@%s  %s", f.ID, f.Name)
 		if q == "" || strings.Contains(strings.ToLower(f.ID+" "+f.Name+" "+f.Note), q) {
-			out = append(out, atCandidate{ID: f.ID, Label: lbl, Kind: "file"})
+			out = append(out, atCandidate{
+				ID:    f.ID,
+				Label: f.Name,
+				Meta:  core.FormatSize(f.Size),
+				Kind:  "file",
+			})
 		}
 	}
 	for _, c := range a.Corpora.Get() {
@@ -33,12 +40,23 @@ func (a *AppState) atCandidates() []atCandidate {
 		if title == "" {
 			title = a.T("res.untitledCorpus")
 		}
-		lbl := fmt.Sprintf("@%s  %s", c.ID, title)
 		if q == "" || strings.Contains(strings.ToLower(c.ID+" "+title), q) {
-			out = append(out, atCandidate{ID: c.ID, Label: lbl, Kind: "corpus"})
+			out = append(out, atCandidate{
+				ID:    c.ID,
+				Label: title,
+				Meta:  fmt.Sprintf("%d字", c.Chars),
+				Kind:  "corpus",
+			})
 		}
 	}
 	return out
+}
+
+// isEmailPrefixChar returns true only for ASCII identifier characters that precede '@'
+// in email addresses (e.g. foo@bar.com). Chinese text like "修改@" WILL trigger autocomplete.
+func isEmailPrefixChar(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+		(r >= '0' && r <= '9') || r == '_' || r == '.' || r == '%' || r == '+' || r == '-'
 }
 
 func (a *AppState) updateAtState() {
@@ -55,30 +73,126 @@ func (a *AppState) updateAtState() {
 		a.AtOpen.Set(false)
 		return
 	}
-	// Scan backward from caret until whitespace or '@'
+
+	// Scan backward from caret until whitespace or '@' — no preceding space required!
 	pos := start - 1
 	for pos >= 0 {
 		r := runes[pos]
 		if r == '@' {
-			// Ensure '@' is at start or preceded by whitespace / punctuation
-			if pos == 0 || strings.ContainsRune(" \t\n\r([（【「“，。、；：", runes[pos-1]) {
+			// Trigger unless immediately preceded by ASCII identifier (avoid emails like user@domain)
+			if pos == 0 || !isEmailPrefixChar(runes[pos-1]) {
 				query := string(runes[pos+1 : start])
 				if len(a.Files.Peek())+len(a.Corpora.Peek()) > 0 {
 					a.AtStartRune = pos
 					a.AtQuery.Set(query)
 					a.AtSelected.Set(0)
+					a.updateAtPopupPos(runes, start)
 					a.AtOpen.Set(true)
 					return
 				}
 			}
 			break
 		}
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+		if unicode.IsSpace(r) {
 			break
 		}
 		pos--
 	}
 	a.AtOpen.Set(false)
+}
+
+// updateAtPopupPos estimates the caret coordinates using MyGo's TextLines tracker
+// so the @ autocomplete popover floats right beside the cursor.
+func (a *AppState) updateAtPopupPos(runes []rune, caretRune int) {
+	const (
+		fontSize   float32 = 14.0
+		lineHeight float32 = 22.0
+		popupW     float32 = 260.0
+		popupEstH  float32 = 190.0
+	)
+
+	var l ui.TextLines
+	if a.IntentLines != nil {
+		l = a.IntentLines.Get()
+	}
+	originX := l.Origin.X
+	originY := l.Origin.Y
+	if originX <= 0 {
+		originX = 12
+	}
+	if originY <= 0 {
+		originY = 12
+	}
+
+	// Find paragraph index and offset inside paragraph
+	paraIdx := 0
+	paraStart := 0
+	for i := 0; i < caretRune && i < len(runes); i++ {
+		if runes[i] == '\n' {
+			paraIdx++
+			paraStart = i + 1
+		}
+	}
+	localOff := caretRune - paraStart
+
+	// Find wrapped visual row inside paragraph
+	rowIdx := 0
+	rowStart := 0
+	if l.Count() > 0 && paraIdx < l.Count() {
+		rows := l.Rows(paraIdx)
+		for idx, rs := range rows {
+			if localOff >= rs {
+				rowIdx = idx
+				rowStart = rs
+			}
+		}
+	}
+
+	// Estimate X width of characters from rowStart to localOff
+	var xOff float32
+	for i := paraStart + rowStart; i < caretRune && i < len(runes); i++ {
+		r := runes[i]
+		if r > 0x7f {
+			xOff += fontSize * 1.0
+		} else {
+			xOff += fontSize * 0.56
+		}
+	}
+
+	editorW, editorH := float32(780), float32(360)
+	if a.IntentRef != nil {
+		b := a.IntentRef.Bounds()
+		if b.W > 100 {
+			editorW = b.W
+		}
+		if b.H > 100 {
+			editorH = b.H
+		}
+	}
+
+	x := originX + xOff
+	if x+popupW > editorW-12 {
+		x = max(12, editorW-popupW-12)
+	}
+
+	var topY float32
+	if l.Count() > 0 && paraIdx < l.Count() {
+		topY = originY + l.Top(paraIdx) - l.ScrollY + float32(rowIdx)*lineHeight
+	} else {
+		topY = originY + float32(paraIdx)*lineHeight - l.ScrollY
+	}
+
+	y := topY + lineHeight + 6
+	// Flip above caret if too close to the bottom edge
+	if y+popupEstH > editorH-8 && topY-popupEstH-6 > 8 {
+		y = topY - popupEstH - 6
+	}
+	if y < 6 {
+		y = 6
+	}
+
+	a.AtPopupX.Set(x)
+	a.AtPopupY.Set(y)
 }
 
 func (a *AppState) knownResourceIDs() map[string]bool {
@@ -128,12 +242,58 @@ func (a *AppState) computeRefRanges(text string) []ui.TextRange {
 	return out
 }
 
-// RootView mounts the entire reactive Preface Go Native UI tree once.
+// fluentSubtleBtn renders a clean borderless Fluent subtle button.
+func fluentSubtleBtn(label string, icon *ui.SVG, textFn func() string, onClick func()) ui.Element {
+	btn := ui.Button("").Label(label).Style(
+		s.PaddingX(8),
+		s.PaddingY(5),
+		s.Gap(6),
+		s.Radius(4),
+		s.BorderWidth(0),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	).OnClick(onClick)
+	btn.Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.Size(16, 16))
+		}
+		if textFn != nil {
+			ui.Text(textFn).Style(s.NoWrap(true), s.FontSize(13))
+		}
+	})
+	return btn
+}
+
+// fluentOutlineBtn renders a standard Windows 11 Fluent secondary button.
+func fluentOutlineBtn(label string, icon *ui.SVG, textFn func() string, onClick func()) ui.Element {
+	btn := ui.Button("").Label(label).Style(
+		s.PaddingX(11),
+		s.PaddingY(6),
+		s.Gap(6),
+		s.Radius(4),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Background(s.Palette.Surface),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	).OnClick(onClick)
+	btn.Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.Size(16, 16))
+		}
+		if textFn != nil {
+			ui.Text(textFn).Style(s.NoWrap(true), s.FontSize(13))
+		}
+	})
+	return btn
+}
+
+// RootView mounts the reactive Preface Go Native UI following the Electron Fluent layout.
 func (a *AppState) RootView() {
 	c := ui.Current()
 	a.PostFn = c.Post
 
-	// Auto-save draft changes and keep @ autocomplete synced.
 	ui.Watch(func() string { return a.IntentText.Get() }, func(_, _ string) {
 		a.updateAtState()
 		a.MarkResultStaleIfNeeded()
@@ -143,7 +303,6 @@ func (a *AppState) RootView() {
 		a.PersistDraft()
 	})
 
-	// App-level keyboard shortcuts.
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { a.OpenSettings(0) })
 	ui.Shortcut(ui.Cmd, ui.KeyL, func() { a.OpenPromptLibrary() })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyC, func() { a.StartCopyPrompt() })
@@ -161,6 +320,7 @@ func (a *AppState) RootView() {
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.Background(s.Palette.Background),
+		s.TextColor(s.Palette.Text),
 	).OnFileDrop(func(paths []string) {
 		a.AddFiles(paths)
 	}).Children(func() {
@@ -169,9 +329,8 @@ func (a *AppState) RootView() {
 			s.Height(s.Fill),
 		).Children(func() {
 			a.topBarView()
-			a.noticeBarView()
 			a.resourceBarView()
-			a.promptContextBarView()
+			a.noticeBarView()
 			a.editorAreaView()
 			a.bottomBarView()
 		})
@@ -188,6 +347,8 @@ func (a *AppState) RootView() {
 	})
 }
 
+// topBarView mirrors Electron's TopBar:
+// Left: [上传文件] [粘贴语料] | Spacer | 模型 [dropdown] 风格 [dropdown] 目标 [本地 Agent / 网页聊天/Work] [置顶] [设置]
 func (a *AppState) topBarView() {
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -200,20 +361,40 @@ func (a *AppState) topBarView() {
 		s.BorderColor(s.Palette.Border),
 		s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
 	).Children(func() {
-		// Target: Local / Web
-		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("top.target") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			ui.SelectNamed(a.Target, []string{"local", "web"}, func(v string) string {
-				return a.T("top.target." + v)
-			}).Label("Target")
+		fluentSubtleBtn("AddFile", iconAdd, func() string { return a.T("res.addFile") }, func() {
+			a.PickAndAddFiles()
+		})
+		fluentSubtleBtn("AddCorpus", iconTextAdd, func() string { return a.T("res.addCorpus") }, func() {
+			a.OpenAddCorpus()
 		})
 
-		// Mode: Auto / Simple / Markdown
+		ui.Spacer()
+
+		// Model switcher
+		profIDs := ui.NewMemoFunc(func() []string {
+			list := a.Profiles.Get()
+			if len(list) == 0 {
+				return []string{"__none"}
+			}
+			ids := make([]string, 0, len(list))
+			for _, p := range list {
+				ids = append(ids, p.ID)
+			}
+			return ids
+		}, nil)
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("top.mode") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			ui.SelectNamed(a.Mode, []string{"auto", "simple", "markdown"}, func(v string) string {
-				return a.T("top.mode." + v)
-			}).Label("Mode")
+			ui.Text(func() string { return a.T("top.model") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			ui.SelectNamed(a.SelectedProfID, profIDs, func(id string) string {
+				if id == "__none" {
+					return a.T("top.noModel")
+				}
+				for _, p := range a.Profiles.Get() {
+					if p.ID == id {
+						return p.Name
+					}
+				}
+				return a.T("top.noModel")
+			}).Label("ModelSelect").OnClick(func() {})
 		})
 
 		// Style selector
@@ -233,7 +414,7 @@ func (a *AppState) topBarView() {
 			return ids
 		}, nil)
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("top.style") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Text(func() string { return a.T("top.style") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 			ui.SelectNamed(a.StyleID, styleIDs, func(id string) string {
 				if st, ok := core.FindBuiltinStyle(id); ok {
 					if a.UILang.Get() == "en" {
@@ -250,88 +431,55 @@ func (a *AppState) topBarView() {
 			}).Label("Style")
 		})
 
-		// Reply format
+		// Target selector: 本地 Agent / 网页聊天/Work
 		ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("top.reply") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-			ui.SelectNamed(a.ReplyFormat, []string{"none", "markdown", "plain"}, func(v string) string {
-				return a.T("top.reply." + v)
-			}).Label("ReplyFormat")
+			ui.Text(func() string { return a.T("top.target") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			ui.SelectNamed(a.Target, []string{"local", "web"}, func(v string) string {
+				return a.T("top.target." + v)
+			}).Label("Target")
 		})
 
-		ui.Spacer()
-
-		// Right-side utility buttons
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Button("").Label("PromptLibrary").Tooltip(func() string { return a.T("top.promptLib") }).OnClick(func() {
-				a.OpenPromptLibrary()
-			}).Children(func() {
-				ui.Icon(iconBook).Style(s.Size(14, 14))
-				ui.Text(func() string { return a.T("top.promptLib") }).Style(s.NoWrap(true), s.FontSize(12.5))
-			})
-
-			ui.Show(a.CanUndoClear, func() {
-				ui.Button("").Label("UndoClear").Tooltip(func() string { return a.T("top.undoClear") }).OnClick(func() {
-					a.UndoClear()
-				}).Children(func() {
-					ui.Icon(iconUndo).Style(s.Size(14, 14))
-					ui.Text(func() string { return a.T("top.undoClear") }).Style(s.NoWrap(true), s.FontSize(12.5))
-				})
+		// Pin toggle icon button
+		pinBtn := ui.Button("").Label("PinWindow").Tooltip(func() string { return a.T("top.pin") }).Style(
+			s.Padding(6),
+			s.Radius(4),
+			s.BorderWidth(0),
+			s.Background(s.Transparent),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.When(a.AlwaysOnTop, s.TextColor(s.Palette.Accent)),
+		).OnClick(func() {
+			next := !a.AlwaysOnTop.Peek()
+			a.AlwaysOnTop.Set(next)
+			a.ApplyGeneralSettings()
+		})
+		pinBtn.Children(func() {
+			ui.Show(a.AlwaysOnTop, func() {
+				ui.Icon(iconPinOff16).Style(s.Size(16, 16))
 			}, func() {
-				ui.Button("").Label("ClearDraft").Tooltip(func() string { return a.T("top.clear") }).OnClick(func() {
-					a.ClearDraft()
-				}).Children(func() {
-					ui.Icon(iconTrash).Style(s.Size(14, 14))
-				})
-			})
-
-			ui.Button("").Label("PinWindow").Tooltip(func() string { return a.T("top.pin") }).Style(
-				s.When(a.AlwaysOnTop, s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent)),
-			).OnClick(func() {
-				next := !a.AlwaysOnTop.Peek()
-				a.AlwaysOnTop.Set(next)
-				a.ApplyGeneralSettings()
-			}).Children(func() {
-				ui.Icon(iconPin).Style(s.Size(14, 14))
-			})
-
-			ui.Button("").Label("Settings").Tooltip(func() string { return a.T("top.settings") }).OnClick(func() {
-				a.OpenSettings(0)
-			}).Children(func() {
-				ui.Icon(iconSettings).Style(s.Size(14, 14))
+				ui.Icon(iconPin16).Style(s.Size(16, 16))
 			})
 		})
+
+		// Settings gear icon button
+		fluentSubtleBtn("Settings", iconSettings, nil, func() { a.OpenSettings(0) }).
+			Tooltip(func() string { return a.T("top.settings") }).
+			Style(s.Padding(6))
 	})
-}
 
-func (a *AppState) noticeBarView() {
-	hasNotice := ui.NewMemo(func() bool { return a.NoticeText.Get() != "" })
-	ui.Show(hasNotice, func() {
-		ui.Row().Style(
-			s.Width(s.Fill),
-			s.PaddingX(12),
-			s.PaddingY(7),
-			s.Gap(8),
-			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
-			s.BorderWidth(0, 0, 1, 0),
-			s.BorderColor(s.Palette.Border),
-			s.Background(func() s.Color {
-				tok := TokensFor(a.DarkMode.Get())
-				switch a.NoticeKind.Get() {
-				case "error":
-					return tok.NoticeErrBg
-				case "warn":
-					return tok.NoticeWarnBg
-				default:
-					return tok.NoticeInfoBg
+	// Keep SelectedProfID switch synced with Store
+	ui.Watch(func() string { return a.SelectedProfID.Get() }, func(id, prev string) {
+		if id == "" || id == "__none" || id == prev {
+			return
+		}
+		pf := a.Store.LoadProfiles()
+		if pf.CurrentID == nil || *pf.CurrentID != id {
+			for _, p := range pf.Profiles {
+				if p.ID == id {
+					a.SelectProfile(id)
+					return
 				}
-			}),
-		).Children(func() {
-			ui.Text(a.NoticeText).Style(s.FontSize(12.5), s.Grow(1))
-			ui.Button("").Label("DismissNotice").OnClick(func() { a.ClearNotice() }).Children(func() {
-				ui.Icon(iconClose).Style(s.Size(12, 12))
-			})
-		})
+			}
+		}
 	})
 }
 
@@ -339,22 +487,15 @@ func (a *AppState) resourceBarView() {
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.PaddingX(12),
-		s.PaddingY(8),
+		s.PaddingY(7),
 		s.Gap(6),
 		s.Align(s.Center),
 		s.Wrap(true),
+		s.MaxHeight(124),
+		s.Overflow(s.Scroll),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		ui.Button("").Label("AddFile").OnClick(func() { a.PickAndAddFiles() }).Children(func() {
-			ui.Icon(iconFile).Style(s.Size(13, 13))
-			ui.Text(func() string { return a.T("res.addFile") }).Style(s.NoWrap(true), s.FontSize(12.5))
-		})
-		ui.Button("").Label("AddCorpus").OnClick(func() { a.OpenAddCorpus() }).Children(func() {
-			ui.Icon(iconCorpus).Style(s.Size(13, 13))
-			ui.Text(func() string { return a.T("res.addCorpus") }).Style(s.NoWrap(true), s.FontSize(12.5))
-		})
-
 		isEmpty := ui.NewMemo(func() bool {
 			return len(a.Files.Get()) == 0 && len(a.Corpora.Get()) == 0
 		})
@@ -362,39 +503,42 @@ func (a *AppState) resourceBarView() {
 			ui.Text(func() string { return a.T("res.emptyHint") }).Style(
 				s.FontSize(12),
 				s.TextColor(s.Palette.TextMuted),
-				s.PaddingX(4),
 			)
 		})
 
-		// File chips (click to edit/inspect, right action to insert @ref or remove; DragData for outbound file drag!)
+		// File chips: draggable internally to editor (inserts @F1) AND externally (Transfer FileData)
 		ui.For(a.Files, func(f core.FileResource) string { return f.ID }, func(f core.FileResource) {
 			fileID := f.ID
 			filePath := f.Path
 			isAudio := core.IsAudioFileExt(f.Ext)
-			permTag := "res.editable"
-			if f.Permission == core.PermReadonly {
-				permTag = "res.readonly"
-			}
 			ui.Row().Style(
-				s.PaddingX(8),
-				s.PaddingY(4),
+				s.PaddingX(7),
+				s.PaddingY(3),
 				s.Gap(5),
 				s.Align(s.Center),
-				s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
+				s.Radius(4),
 				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).ChipBg }),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
-			).DragDataFrom(func() transfer.Data {
+			).Drag(fileID).DragDataFrom(func() transfer.Data {
 				d, _ := transfer.FileData(filePath)
 				return d
 			}).Children(func() {
+				if isAudio {
+					ui.Icon(iconMic16).Style(s.Size(14, 14), s.TextColor(s.Palette.Accent))
+				} else {
+					ui.Icon(iconDocument16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
+				}
+
 				ui.Text("@"+fileID).Style(
 					s.FontSize(12),
 					s.FontWeight(s.Semibold),
-					s.TextColor(s.Palette.Accent),
+					s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
 					s.Cursor(s.CursorPointer),
-				).OnClick(func() { a.InsertRefAtCaret(fileID) })
+				).Tooltip(func() string { return a.T("res.insertRef") }).OnClick(func() {
+					a.InsertRefAtCaret(fileID)
+				})
 
 				ui.Text(f.Name).Style(
 					s.FontSize(12),
@@ -404,32 +548,26 @@ func (a *AppState) resourceBarView() {
 					s.Ellipsis("…"),
 				).OnClick(func() { a.OpenFileModal(fileID) })
 
-				ui.Text(func() string { return a.T(permTag) }).Style(
-					s.FontSize(11),
-					s.TextColor(s.Palette.TextMuted),
-				)
-
 				if isAudio {
 					ui.Box().Style(
-						s.PaddingX(4),
-						s.PaddingY(1),
-						s.Radius(4),
+						s.Padding(2),
+						s.Radius(3),
 						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Hover(s.Background(s.Palette.SurfacePressed)),
 					).Tooltip(func() string { return a.T("res.transcribe") }).OnClick(func() {
 						a.OpenAudioTranscribe(fileID)
 					}).Children(func() {
-						ui.Icon(iconMic).Style(s.Size(12, 12), s.TextColor(s.Palette.Accent))
+						ui.Icon(iconSparkle16).Style(s.Size(13, 13), s.TextColor(s.Palette.Accent))
 					})
 				}
 
 				ui.Box().Style(
 					s.Padding(2),
-					s.Radius(4),
+					s.Radius(3),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Hover(s.Background(s.Palette.SurfacePressed)),
 				).Label("Remove " + fileID).OnClick(func() { a.RemoveFile(fileID) }).Children(func() {
-					ui.Icon(iconClose).Style(s.Size(11, 11), s.TextColor(s.Palette.TextMuted))
+					ui.Icon(iconDismiss12).Style(s.Size(11, 11), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 		})
@@ -439,22 +577,26 @@ func (a *AppState) resourceBarView() {
 			cid := c.ID
 			title := strings.TrimSpace(c.Title)
 			ui.Row().Style(
-				s.PaddingX(8),
-				s.PaddingY(4),
+				s.PaddingX(7),
+				s.PaddingY(3),
 				s.Gap(5),
 				s.Align(s.Center),
-				s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
+				s.Radius(4),
 				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).ChipBg }),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
-			).Children(func() {
+			).Drag(cid).Children(func() {
+				ui.Icon(iconTextQuote16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
+
 				ui.Text("@"+cid).Style(
 					s.FontSize(12),
 					s.FontWeight(s.Semibold),
-					s.TextColor(s.Palette.Accent),
+					s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
 					s.Cursor(s.CursorPointer),
-				).OnClick(func() { a.InsertRefAtCaret(cid) })
+				).Tooltip(func() string { return a.T("res.insertRef") }).OnClick(func() {
+					a.InsertRefAtCaret(cid)
+				})
 
 				ui.Text(func() string {
 					if title != "" {
@@ -476,50 +618,109 @@ func (a *AppState) resourceBarView() {
 
 				ui.Box().Style(
 					s.Padding(2),
-					s.Radius(4),
+					s.Radius(3),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Hover(s.Background(s.Palette.SurfacePressed)),
 				).Label("Remove " + cid).OnClick(func() { a.RemoveCorpus(cid) }).Children(func() {
-					ui.Icon(iconClose).Style(s.Size(11, 11), s.TextColor(s.Palette.TextMuted))
+					ui.Icon(iconDismiss12).Style(s.Size(11, 11), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 		})
 	})
 }
 
-func (a *AppState) promptContextBarView() {
-	hasSel := ui.NewMemo(func() bool { return a.PromptSelection.Get() != nil })
-	ui.Show(hasSel, func() {
+func (a *AppState) noticeBarView() {
+	hasNotice := ui.NewMemo(func() bool { return a.NoticeText.Get() != "" })
+	ui.Show(hasNotice, func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.PaddingX(12),
-			s.PaddingY(6),
+			s.PaddingY(7),
 			s.Gap(8),
 			s.Align(s.Center),
-			s.Justify(s.SpaceBetween),
 			s.BorderWidth(0, 0, 1, 0),
 			s.BorderColor(s.Palette.Border),
-			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).NoticeInfoBg }),
+			s.Background(func() s.Color {
+				tok := TokensFor(a.DarkMode.Get())
+				switch a.NoticeKind.Get() {
+				case "error":
+					return tok.NoticeErrBg
+				case "warn":
+					return tok.NoticeWarnBg
+				default:
+					return tok.NoticeInfoBg
+				}
+			}),
 		).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Icon(iconBook).Style(s.Size(13, 13), s.TextColor(s.Palette.Accent))
-				ui.Text(func() string {
-					sel := a.PromptSelection.Get()
-					if sel == nil {
-						return ""
-					}
-					modeStr := a.T("plib.modeRef")
-					if sel.Mode == core.PromptModeTemplate {
-						modeStr = a.T("plib.modeTemplate")
-					}
-					return fmt.Sprintf("%s · %s", core.NormalizePromptTitle(sel.Title), modeStr)
-				}).Style(s.FontSize(12.5), s.FontWeight(s.Medium))
+			ui.Box().Style(s.Size(16, 16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				isWarn := ui.NewMemo(func() bool { return a.NoticeKind.Get() == "warn" })
+				isErr := ui.NewMemo(func() bool { return a.NoticeKind.Get() == "error" })
+				ui.Show(isErr, func() {
+					ui.Icon(iconError16).Style(s.Size(15, 15), s.TextColor(s.Palette.Danger))
+				}, func() {
+					ui.Show(isWarn, func() {
+						ui.Icon(iconWarning16).Style(s.Size(15, 15), s.TextColor(s.Palette.Warning))
+					}, func() {
+						ui.Icon(iconInfo16).Style(s.Size(15, 15), s.TextColor(s.Palette.Accent))
+					})
+				})
 			})
-			ui.Button(func() string { return a.T("plib.clearSelected") }).OnClick(func() {
-				a.PromptSelection.Set(nil)
-				a.PersistDraft()
+			ui.Text(a.NoticeText).Style(s.FontSize(12.5), s.Grow(1))
+			ui.Box().Style(
+				s.Padding(3),
+				s.Radius(3),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Label("DismissNotice").OnClick(func() { a.ClearNotice() }).Children(func() {
+				ui.Icon(iconDismiss16).Style(s.Size(13, 13), s.TextColor(s.Palette.TextMuted))
 			})
 		})
+	})
+}
+
+func (a *AppState) underlineTab(labelKey string, label string, active *ui.Memo[bool], onClick func()) {
+	ui.Column().Style(
+		s.PaddingX(10),
+		s.PaddingTop(8),
+		s.PaddingBottom(0),
+		s.Gap(6),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	).Label(label).OnClick(onClick).Children(func() {
+		ui.Text(func() string {
+			txt := a.T(labelKey)
+			if labelKey == "tab.result" && a.ResultText.Get() != "" && a.ResultStale.Get() {
+				txt += " *"
+			}
+			return txt
+		}).Style(
+			s.FontSize(13),
+			s.NoWrap(true),
+			s.FontWeight(func() s.Weight {
+				if active.Get() {
+					return s.Semibold
+				}
+				return s.Regular
+			}),
+			s.TextColor(func() s.Color {
+				if active.Get() {
+					return s.Palette.Text
+				}
+				return s.Palette.TextMuted
+			}),
+		)
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Height(2),
+			s.Radius(1),
+			s.Background(func() s.Color {
+				if active.Get() {
+					return TokensFor(a.DarkMode.Get()).Accent
+				}
+				return s.Transparent
+			}),
+		)
 	})
 }
 
@@ -528,84 +729,107 @@ func (a *AppState) editorAreaView() {
 		s.Width(s.Fill),
 		s.Grow(1),
 		s.MinHeight(0),
-		s.Padding(12),
-		s.Gap(8),
 	).Children(func() {
-		// Tab header row + Result controls
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				isIntent := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 0 })
-				isResult := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 1 })
+		// Tab row matching Electron: [原文] [优化结果]  |  PromptContextBar  |  [清空 / 撤销清空]
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.PaddingX(12),
+			s.Gap(8),
+			s.Align(s.Center),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(s.Palette.Border),
+		).Children(func() {
+			isIntent := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 0 })
+			isResult := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 1 })
+			a.underlineTab("tab.intent", "TabOriginal", isIntent, func() { a.ActiveTab.Set(0) })
+			a.underlineTab("tab.result", "TabResult", isResult, func() { a.ActiveTab.Set(1) })
 
-				ui.Button(func() string { return a.T("tab.intent") }).Label("TabOriginal").Style(
-					s.When(isIntent, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
-				).OnClick(func() { a.ActiveTab.Set(0) })
-
-				ui.Button(func() string {
-					lbl := a.T("tab.result")
-					if a.ResultText.Get() != "" && a.ResultStale.Get() {
-						lbl += " *"
-					}
-					return lbl
-				}).Label("TabResult").Style(
-					s.When(isResult, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
-				).OnClick(func() { a.ActiveTab.Set(1) })
-			})
-
-			// Result-only quick toolbar
-			showResTools := ui.NewMemo(func() bool {
-				return a.ActiveTab.Get() == 1 && a.ResultText.Get() != ""
-			})
-			ui.Show(showResTools, func() {
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Button(func() string {
-						if a.ResultPreview.Get() {
-							return a.T("result.editRaw")
+			// Prompt Context Pill inside tab row
+			hasSel := ui.NewMemo(func() bool { return a.PromptSelection.Get() != nil })
+			ui.Show(hasSel, func() {
+				ui.Row().Style(
+					s.PaddingX(8),
+					s.PaddingY(3),
+					s.Gap(5),
+					s.Align(s.Center),
+					s.Radius(12),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).AccentSoft }),
+					s.BorderWidth(1),
+					s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).AccentBorder }),
+				).Children(func() {
+					ui.Icon(iconLibrary20).Style(s.Size(13, 13), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
+					ui.Text(func() string {
+						sel := a.PromptSelection.Get()
+						if sel == nil {
+							return ""
 						}
-						return a.T("result.previewMd")
-					}).OnClick(func() {
-						a.ResultPreview.Set(!a.ResultPreview.Peek())
-					})
-
-					ui.Button(func() string {
-						if a.ResolvedMode.Get() == string(core.ResolvedMarkdown) {
-							return a.T("result.switchSimple")
+						m := a.T("plib.modeRef")
+						if sel.Mode == core.PromptModeTemplate {
+							m = a.T("plib.modeTemplate")
 						}
-						return a.T("result.switchMarkdown")
-					}).Disabled(a.Busy).OnClick(func() {
-						if a.ResolvedMode.Peek() == string(core.ResolvedMarkdown) {
-							a.SwitchResultMode(core.ResolvedSimple)
-						} else {
-							a.SwitchResultMode(core.ResolvedMarkdown)
-						}
-					})
-
-					ui.Button(func() string { return a.T("result.revert") }).OnClick(func() {
-						a.ResultText.Set("")
-						a.ResultStale.Set(false)
-						a.Session = nil
-						a.ActiveTab.Set(0)
+						return fmt.Sprintf("%s · %s", core.NormalizePromptTitle(sel.Title), m)
+					}).Style(s.FontSize(12), s.SingleLine(true), s.MaxWidth(260), s.Ellipsis("…"))
+					ui.Box().Style(
+						s.Padding(2),
+						s.Radius(3),
+						s.Cursor(s.CursorPointer),
+					).Label("ClearSelectedPrompt").OnClick(func() {
+						a.PromptSelection.Set(nil)
 						a.PersistDraft()
+					}).Children(func() {
+						ui.Icon(iconDismiss12).Style(s.Size(10, 10), s.TextColor(s.Palette.TextMuted))
 					})
 				})
 			})
+
+			ui.Spacer()
+
+			// Clear / Undo Clear aligned right in the tab row (exact Electron placement!)
+			ui.Show(a.CanUndoClear, func() {
+				fluentSubtleBtn("UndoClear", iconUndo16, func() string { return a.T("top.undoClear") }, func() {
+					a.UndoClear()
+				}).Style(s.PaddingY(4))
+			}, func() {
+				fluentSubtleBtn("ClearDraft", iconDelete16, func() string { return a.T("top.clear") }, func() {
+					a.ClearDraft()
+				}).Style(s.PaddingY(4))
+			})
 		})
 
-		// Clarify panel (when optimizer asked clarifying questions)
-		a.clarifyPanelView()
+		// Clarify panel
+		ui.Column().Style(s.Width(s.Fill), s.PaddingX(12), s.PaddingTop(8)).Children(func() {
+			a.clarifyPanelView()
+		})
 
-		// Main Editor surface (Original vs Result)
-		isIntentTab := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 0 })
-		ui.Show(isIntentTab, func() {
-			a.intentEditorView()
-		}, func() {
-			a.resultEditorView()
+		// Editor body (Original vs Result)
+		ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.PaddingX(12), s.PaddingTop(8), s.PaddingBottom(10)).Children(func() {
+			isIntentTab := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 0 })
+			ui.Show(isIntentTab, func() {
+				a.intentEditorView()
+			}, func() {
+				a.resultEditorView()
+			})
 		})
 	})
 }
 
 func (a *AppState) intentEditorView() {
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(6)).Children(func() {
+	// Outer wrapper supports OS file drop AND internal resource-chip drag drop directly into the editor!
+	wrap := ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinHeight(180),
+		s.Position(s.Relative),
+	).OnFileDrop(func(paths []string) {
+		a.EditorDragOn.Set(false)
+		a.AddFilesAndInsertRefs(paths)
+	}).OnFileDragOver(func(over bool) {
+		a.EditorDragOn.Set(over)
+	}).OnDrop(func(refID string, _ ui.Point) {
+		a.InsertRefAtCaret(refID)
+	})
+
+	wrap.Children(func() {
 		ta := ui.TextArea(a.IntentText).
 			Placeholder(func() string { return a.T("editor.placeholder") }).
 			TextRanges(func() []ui.TextRange {
@@ -649,39 +873,159 @@ func (a *AppState) intentEditorView() {
 				}
 			})
 		a.IntentRef = ta
+		a.IntentLines = ta.TrackLines()
 
 		ta.Label("IntentEditor").Style(
 			s.Width(s.Fill),
-			s.Grow(1),
-			s.MinHeight(180),
-			s.Padding(12),
+			s.Height(s.Fill),
+			s.PaddingLeft(12),
+			s.PaddingRight(12),
+			s.PaddingTop(10),
+			s.PaddingBottom(48), // leave clean space for floating translate/mic buttons
 			s.FontSize(14),
-			s.LineHeight(1.55),
-			s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CardRadius }),
+			s.LineHeight(1.58),
+			s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
 			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
+			s.BorderWidth(func() float32 {
+				if a.EditorDragOn.Get() {
+					return 2
+				}
+				return 1
+			}),
+			s.BorderColor(func() s.Color {
+				if a.EditorDragOn.Get() {
+					return TokensFor(a.DarkMode.Get()).Accent
+				}
+				return TokensFor(a.DarkMode.Get()).Stroke
+			}),
 		)
 
-		// Inline @ autocomplete suggestion bar
+		// Floating @ autocomplete popup right beside caret
 		ui.Show(a.AtOpen, func() {
 			candsMemo := ui.NewMemoFunc(func() []atCandidate { return a.atCandidates() }, nil)
 			hasCands := ui.NewMemo(func() bool { return len(candsMemo.Get()) > 0 })
 			ui.Show(hasCands, func() {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(6),
-					s.Gap(6),
-					s.Wrap(true),
+				ui.Column().Style(
+					s.Position(s.Absolute),
+					s.Left(a.AtPopupX),
+					s.Top(a.AtPopupY),
+					s.Width(260),
+					s.MaxHeight(200),
+					s.Overflow(s.Scroll),
+					s.Padding(4),
+					s.Gap(2),
 					s.Radius(6),
-					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).CardBg }),
+					s.ZIndex(30),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).PopupBg }),
 					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Accent),
+					s.BorderColor(s.Palette.Border),
+					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.28)}),
 				).Children(func() {
 					ui.For(candsMemo, func(c atCandidate) string { return c.ID }, func(c atCandidate) {
 						cid := c.ID
-						ui.Button(c.Label).OnClick(func() { a.InsertRefAtCaret(cid) })
+						isSel := ui.NewMemo(func() bool {
+							list := candsMemo.Get()
+							idx := a.AtSelected.Get()
+							return idx >= 0 && idx < len(list) && list[idx].ID == cid
+						})
+						ui.Row().Style(
+							s.Width(s.Fill),
+							s.PaddingX(8),
+							s.PaddingY(6),
+							s.Gap(8),
+							s.Align(s.Center),
+							s.Radius(4),
+							s.Cursor(s.CursorPointer),
+							s.Background(func() s.Color {
+								if isSel.Get() {
+									return TokensFor(a.DarkMode.Get()).AccentSoft
+								}
+								return s.Transparent
+							}),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+						).OnClick(func() { a.InsertRefAtCaret(cid) }).Children(func() {
+							if c.Kind == "file" {
+								ui.Icon(iconDocument16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
+							} else {
+								ui.Icon(iconTextQuote16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
+							}
+							ui.Text("@"+c.ID).Style(
+								s.FontSize(12),
+								s.FontWeight(s.Semibold),
+								s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
+								s.NoWrap(true),
+							)
+							ui.Text(c.Label).Style(
+								s.FontSize(12),
+								s.Grow(1),
+								s.SingleLine(true),
+								s.Ellipsis("…"),
+							)
+							ui.Text(c.Meta).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+						})
 					})
+				})
+			})
+		})
+
+		// Floating bottom-left Translate button (matching Electron EditorArea!)
+		ui.Box().Style(
+			s.Position(s.Absolute),
+			s.Left(10),
+			s.Bottom(8),
+			s.ZIndex(5),
+		).Children(func() {
+			ui.Button("").Label("Translate").Disabled(a.Busy).Style(
+				s.PaddingX(9),
+				s.PaddingY(4),
+				s.Gap(5),
+				s.Radius(4),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).OnClick(func() { a.RunTextTransform("translate") }).Children(func() {
+				ui.Icon(iconTranslate20).Style(s.Size(15, 15))
+				ui.Text(func() string {
+					tgt := core.TranslationLanguageLabel(a.Settings.Get().TranslationTarget, a.UILang.Get())
+					return a.T("editor.translateTo", "lang", tgt)
+				}).Style(s.NoWrap(true), s.FontSize(12))
+			})
+		})
+
+		// Floating bottom-right circular Mic button (matching Electron MicButton!)
+		ui.Box().Style(
+			s.Position(s.Absolute),
+			s.Right(10),
+			s.Bottom(8),
+			s.ZIndex(5),
+		).Children(func() {
+			ui.Button("").Label("VoiceRecord").Tooltip(func() string {
+				if a.Recording.Get() {
+					return a.T("action.micStop")
+				}
+				return a.T("action.mic")
+			}).Style(
+				s.Size(34, 34),
+				s.Radius(17),
+				s.Padding(0),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Background(func() s.Color {
+					if a.Recording.Get() {
+						return TokensFor(a.DarkMode.Get()).DangerBg
+					}
+					return TokensFor(a.DarkMode.Get()).ControlBg
+				}),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.When(a.Recording, s.TextColor(s.Hex("#ffffff")), s.BorderColor(s.Palette.Danger)),
+			).OnClick(func() { a.ToggleRecord() }).Children(func() {
+				ui.Show(a.Recording, func() {
+					ui.Icon(iconStop20).Style(s.Size(16, 16))
+				}, func() {
+					ui.Icon(iconMic20).Style(s.Size(16, 16))
 				})
 			})
 		})
@@ -689,16 +1033,87 @@ func (a *AppState) intentEditorView() {
 }
 
 func (a *AppState) resultEditorView() {
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(6)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(6)).Children(func() {
 		ui.Show(a.ResultStale, func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.PaddingX(10),
 				s.PaddingY(6),
-				s.Radius(6),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Radius(4),
 				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).NoticeWarnBg }),
 			).Children(func() {
+				ui.Icon(iconWarning16).Style(s.Size(14, 14), s.TextColor(s.Palette.Warning))
 				ui.Text(func() string { return a.T("result.stale") }).Style(s.FontSize(12))
+			})
+		})
+
+		// Fixed-height status strip matching Electron (prevents layout jump!)
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.MinHeight(28),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(8),
+		).Children(func() {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string {
+					if a.Busy.Get() && a.BusyStatus.Get() != "" {
+						return a.BusyStatus.Get()
+					}
+					mode := a.ResolvedMode.Get()
+					var parts []string
+					if mode == string(core.ResolvedMarkdown) {
+						parts = append(parts, "Markdown")
+					} else if mode == string(core.ResolvedSimple) {
+						parts = append(parts, a.T("top.mode.simple"))
+					}
+					if u := a.UsageText.Get(); u != "" && a.Settings.Get().ShowTokenUsage {
+						parts = append(parts, u)
+					}
+					return strings.Join(parts, " · ")
+				}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+
+			hasRes := ui.NewMemo(func() bool { return a.ResultText.Get() != "" })
+			ui.Show(hasRes, func() {
+				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+					ui.Button("").Label("TogglePreview").Style(
+						s.PaddingX(7), s.PaddingY(3), s.Gap(4), s.Radius(4),
+						s.BorderWidth(0), s.Background(s.Transparent),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					).OnClick(func() { a.ResultPreview.Set(!a.ResultPreview.Peek()) }).Children(func() {
+						ui.Show(a.ResultPreview, func() {
+							ui.Icon(iconCode16).Style(s.Size(14, 14))
+							ui.Text(func() string { return a.T("result.editRaw") }).Style(s.FontSize(12))
+						}, func() {
+							ui.Icon(iconEye16).Style(s.Size(14, 14))
+							ui.Text(func() string { return a.T("result.previewMd") }).Style(s.FontSize(12))
+						})
+					})
+
+					fluentSubtleBtn("SwitchMode", iconArrowSync16, func() string {
+						if a.ResolvedMode.Get() == string(core.ResolvedMarkdown) {
+							return a.T("result.switchSimple")
+						}
+						return a.T("result.switchMarkdown")
+					}, func() {
+						if a.ResolvedMode.Peek() == string(core.ResolvedMarkdown) {
+							a.SwitchResultMode(core.ResolvedSimple)
+						} else {
+							a.SwitchResultMode(core.ResolvedMarkdown)
+						}
+					}).Disabled(a.Busy)
+
+					fluentSubtleBtn("DiscardResult", iconDismiss16, func() string { return a.T("result.revert") }, func() {
+						a.ResultText.Set("")
+						a.ResultStale.Set(false)
+						a.Session = nil
+						a.ActiveTab.Set(0)
+						a.PersistDraft()
+					})
+				})
 			})
 		})
 
@@ -711,9 +1126,9 @@ func (a *AppState) resultEditorView() {
 			ui.ScrollView().Style(
 				s.Width(s.Fill),
 				s.Grow(1),
-				s.MinHeight(180),
+				s.MinHeight(160),
 				s.Padding(14),
-				s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CardRadius }),
+				s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
 				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
@@ -730,11 +1145,11 @@ func (a *AppState) resultEditorView() {
 				Style(
 					s.Width(s.Fill),
 					s.Grow(1),
-					s.MinHeight(180),
+					s.MinHeight(160),
 					s.Padding(12),
 					s.FontSize(14),
-					s.LineHeight(1.55),
-					s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CardRadius }),
+					s.LineHeight(1.6),
+					s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
 					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
 					s.BorderWidth(1),
 					s.BorderColor(s.Palette.Border),
@@ -749,15 +1164,17 @@ func (a *AppState) clarifyPanelView() {
 			s.Width(s.Fill),
 			s.Padding(12),
 			s.Gap(10),
-			s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CardRadius }),
+			s.Radius(6),
 			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).CardBg }),
 			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Accent),
-			s.MaxHeight(280),
+			s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).AccentBorder }),
+			s.MaxHeight(260),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string { return a.T("clarify.title") }).Style(s.FontWeight(s.Semibold), s.FontSize(13.5))
-				ui.Button(func() string { return a.T("clarify.close") }).OnClick(func() { a.ClarifyOpen.Set(false) })
+				fluentSubtleBtn("CloseClarify", iconDismiss16, func() string { return a.T("clarify.close") }, func() {
+					a.ClarifyOpen.Set(false)
+				})
 			})
 
 			hasIntent := ui.NewMemo(func() bool { return a.ClarifyIntent.Get() != "" })
@@ -783,7 +1200,7 @@ func (a *AppState) clarifyPanelView() {
 										return ok && ans.State == core.AnswerChosen && ans.Value == optVal
 									})
 									ui.Button(optVal).Style(
-										s.When(selected, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)),
+										s.When(selected, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
 									).OnClick(func() {
 										m := copyAnswers(a.ClarifyAnswers.Peek())
 										m[qKey] = core.ClarifyAnswer{State: core.AnswerChosen, Value: optVal}
@@ -795,7 +1212,7 @@ func (a *AppState) clarifyPanelView() {
 									return ok && ans.State == core.AnswerDelegated
 								})
 								ui.Button(func() string { return a.T("clarify.delegate") }).Style(
-									s.When(delegated, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText)),
+									s.When(delegated, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
 								).OnClick(func() {
 									m := copyAnswers(a.ClarifyAnswers.Peek())
 									m[qKey] = core.ClarifyAnswer{State: core.AnswerDelegated}
@@ -811,102 +1228,133 @@ func (a *AppState) clarifyPanelView() {
 							}).Style(s.Width(s.Fill))
 						})
 					})
-
 					ui.TextInput(a.ClarifyCorrect).Placeholder(func() string { return a.T("clarify.correction") }).Style(s.Width(s.Fill))
 				})
 			})
 
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-				ui.Button(func() string { return a.T("clarify.skip") }).OnClick(func() { a.SubmitClarify(true) })
+				fluentOutlineBtn("SkipClarify", nil, func() string { return a.T("clarify.skip") }, func() { a.SubmitClarify(true) })
 				ui.PrimaryButton(func() string { return a.T("clarify.submit") }).OnClick(func() { a.SubmitClarify(false) })
 			})
 		})
 	})
 }
 
+// bottomBarView mirrors Electron's 2-row BottomBar exactly:
+// Row 1 (centered): Sliding Segmented Control [ Markdown | 自动 | 简单 ]
+// Row 2: [整理碎碎念] [优化表达]  <spacer>  [Prompt 库] [优化提示词 (Primary)] [复制提示词]
 func (a *AppState) bottomBarView() {
-	ui.Row().Style(
+	modeIdx := ui.NewSignal(1) // 0=markdown, 1=auto, 2=simple
+	switch core.Mode(a.Mode.Peek()) {
+	case core.ModeMarkdown:
+		modeIdx.Set(0)
+	case core.ModeSimple:
+		modeIdx.Set(2)
+	default:
+		modeIdx.Set(1)
+	}
+	ui.Watch(func() int { return modeIdx.Get() }, func(idx, _ int) {
+		switch idx {
+		case 0:
+			a.Mode.Set(string(core.ModeMarkdown))
+		case 2:
+			a.Mode.Set(string(core.ModeSimple))
+		default:
+			a.Mode.Set(string(core.ModeAuto))
+		}
+	})
+	ui.Watch(func() string { return a.Mode.Get() }, func(m, _ string) {
+		switch core.Mode(m) {
+		case core.ModeMarkdown:
+			modeIdx.Set(0)
+		case core.ModeSimple:
+			modeIdx.Set(2)
+		default:
+			modeIdx.Set(1)
+		}
+	})
+
+	ui.Column().Style(
 		s.Width(s.Fill),
 		s.PaddingX(12),
-		s.PaddingY(9),
+		s.PaddingTop(8),
+		s.PaddingBottom(10),
 		s.Gap(8),
-		s.Align(s.Center),
-		s.Wrap(true),
 		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(s.Palette.Border),
 		s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
 	).Children(func() {
-		// Left secondary tools: Voice, Tidy, Polish Expression, Translate
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			ui.Button("").Label("VoiceRecord").Style(
-				s.When(a.Recording, s.Background(s.Palette.Danger), s.TextColor(s.Hex("#ffffff")), s.BorderColor(s.Palette.Danger)),
-			).OnClick(func() { a.ToggleRecord() }).Children(func() {
-				ui.Show(a.Recording, func() {
-					ui.Icon(iconStop).Style(s.Size(13, 13))
-					ui.Text(func() string { return a.T("action.micStop") }).Style(s.NoWrap(true), s.FontSize(12.5))
-				}, func() {
-					ui.Icon(iconMic).Style(s.Size(13, 13))
-					ui.Text(func() string { return a.T("action.mic") }).Style(s.NoWrap(true), s.FontSize(12.5))
-				})
-			})
-
-			ui.Button(func() string { return a.T("action.tidy") }).Disabled(a.Busy).OnClick(func() {
-				a.RunTextTransform("tidy")
-			})
-			ui.Button(func() string { return a.T("action.expression") }).Disabled(a.Busy).OnClick(func() {
-				a.RunTextTransform("expression")
-			})
-			ui.Button("").Label("Translate").Disabled(a.Busy).OnClick(func() {
-				a.RunTextTransform("translate")
-			}).Children(func() {
-				ui.Icon(iconGlobe).Style(s.Size(13, 13))
-				ui.Text(func() string {
-					tgt := core.TranslationLanguageLabel(a.Settings.Get().TranslationTarget, a.UILang.Get())
-					return a.T("action.translate") + " → " + tgt
-				}).Style(s.NoWrap(true), s.FontSize(12.5))
-			})
+		// Row 1: Centered sliding segmented control (Markdown | 自动 | 简单)
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+			seg := ui.Segmented(modeIdx, "Markdown", a.TPeek("top.mode.auto"), a.TPeek("top.mode.simple"))
+			seg.Label("ModeSegmented").Style(
+				s.Padding(2),
+				s.Radius(6),
+				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).TrackBg }),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+			)
 		})
 
-		ui.Spacer()
+		// Row 2: Action buttons
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Gap(8),
+			s.Align(s.Center),
+			s.Wrap(true),
+		).Children(func() {
+			fluentOutlineBtn("TidyBtn", iconTidy20, func() string { return a.T("action.tidy") }, func() {
+				a.RunTextTransform("tidy")
+			}).Disabled(a.Busy)
 
-		// Status / Char count / Token usage
-		ui.Text(func() string {
-			if a.Busy.Get() && a.BusyStatus.Get() != "" {
-				return a.BusyStatus.Get()
-			}
-			if a.Recording.Get() {
-				return a.T("action.recording")
-			}
-			if u := a.UsageText.Get(); u != "" && a.Settings.Get().ShowTokenUsage {
-				return u
-			}
-			n := utf8.RuneCountInString(a.IntentText.Get())
-			if n == 0 {
-				return ""
-			}
-			return fmt.Sprintf("%d 字", n)
-		}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			fluentOutlineBtn("PolishBtn", iconEdit20, func() string { return a.T("action.expression") }, func() {
+				a.RunTextTransform("expression")
+			}).Disabled(a.Busy)
 
-		// Right primary actions: Cancel (if busy) | Optimize | Copy Prompt
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Spacer()
+
+			// Status / char count hint
+			ui.Text(func() string {
+				if a.Busy.Get() && a.BusyStatus.Get() != "" {
+					return a.BusyStatus.Get()
+				}
+				if a.Recording.Get() {
+					return a.T("action.recording")
+				}
+				n := utf8.RuneCountInString(a.IntentText.Get())
+				if n == 0 {
+					return ""
+				}
+				return fmt.Sprintf("%d 字", n)
+			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
+			fluentOutlineBtn("PromptLibrary", iconLibrary20, func() string { return a.T("top.promptLib") }, func() {
+				a.OpenPromptLibrary()
+			})
+
 			ui.Show(a.Busy, func() {
-				ui.Button(func() string { return a.T("action.cancel") }).OnClick(func() { a.CancelActiveRun() })
+				fluentOutlineBtn("CancelRun", iconDismiss20, func() string { return a.T("action.cancel") }, func() {
+					a.CancelActiveRun()
+				})
 			}, func() {
-				ui.Button("").Label("OptimizePrompt").OnClick(func() { a.Optimize() }).Children(func() {
-					ui.Icon(iconSparkle).Style(s.Size(14, 14))
-					ui.Text(func() string { return a.T("action.optimize") }).Style(s.NoWrap(true), s.FontSize(12.5))
+				optBtn := ui.PrimaryButton("").Label("OptimizePrompt").Style(
+					s.PaddingX(14),
+					s.PaddingY(6),
+					s.Gap(6),
+					s.Radius(4),
+				).OnClick(func() { a.Optimize() })
+				optBtn.Children(func() {
+					ui.Icon(iconSparkle20).Style(s.Size(16, 16))
+					ui.Text(func() string { return a.T("action.optimize") }).Style(s.NoWrap(true), s.FontSize(13), s.FontWeight(s.Semibold))
 				})
 			})
 
-			ui.PrimaryButton("").Label("CopyPrompt").OnClick(func() { a.StartCopyPrompt() }).Children(func() {
-				ui.Icon(iconCopy).Style(s.Size(14, 14))
-				ui.Text(func() string {
-					if a.CopyFlash.Get() {
-						return a.T("action.copied")
-					}
-					return a.T("action.copy")
-				}).Style(s.NoWrap(true), s.FontSize(12.5))
-			})
+			fluentOutlineBtn("CopyPrompt", iconCopy20, func() string {
+				if a.CopyFlash.Get() {
+					return a.T("action.copied")
+				}
+				return a.T("action.copy")
+			}, func() { a.StartCopyPrompt() }).Disabled(a.Busy)
 		})
 	})
 }
@@ -918,3 +1366,6 @@ func copyAnswers(in map[string]core.ClarifyAnswer) map[string]core.ClarifyAnswer
 	}
 	return out
 }
+
+// Keep unused store import reference clean if needed
+var _ = store.DefaultProfile
