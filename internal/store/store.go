@@ -30,6 +30,7 @@ type Settings struct {
 	AutoLaunch               bool           `json:"autoLaunch"`
 	AlwaysOnTop              bool           `json:"alwaysOnTop"`
 	Theme                    string         `json:"theme"` // system | light | dark
+	TrayIconStyle            string         `json:"trayIconStyle"` // color | black | white
 	Zoom                     float64        `json:"zoom"`
 	FontFamily               string         `json:"fontFamily"` // "" = system default
 	FontSize                 float64        `json:"fontSize"`   // 0 or 13.5 = default
@@ -61,6 +62,7 @@ func DefaultSettings() Settings {
 		AutoLaunch:               false,
 		AlwaysOnTop:              false,
 		Theme:                    "system",
+		TrayIconStyle:            "color",
 		Zoom:                     1,
 		FontFamily:               "",
 		FontSize:                 13.5,
@@ -284,6 +286,9 @@ func (s *Store) LoadSettings() Settings {
 	}
 	if cfg.DropInsertMode != "caret" {
 		cfg.DropInsertMode = "pointer"
+	}
+	if cfg.TrayIconStyle != "black" && cfg.TrayIconStyle != "white" {
+		cfg.TrayIconStyle = "color"
 	}
 	if cfg.UILanguage != "en" {
 		cfg.UILanguage = "zh"

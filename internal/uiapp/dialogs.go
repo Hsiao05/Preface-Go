@@ -578,6 +578,7 @@ func (a *AppState) settingsGeneralTab() {
 	def := store.DefaultSettings()
 	langModified := ui.NewMemo(func() bool { return a.UILang.Get() != def.UILanguage })
 	themeModified := ui.NewMemo(func() bool { return a.ThemeChoice.Get() != def.Theme })
+	trayIconModified := ui.NewMemo(func() bool { return a.TrayIconStyleSig.Get() != def.TrayIconStyle })
 	shortcutModified := ui.NewMemo(func() bool { return strings.TrimSpace(a.ShortcutInput.Get()) != def.Shortcut })
 	zoomModified := ui.NewMemo(func() bool { return math.Abs(a.ZoomSig.Get()-def.Zoom) > 0.01 })
 	fontModified := ui.NewMemo(func() bool { return a.FontFamilySig.Get() != def.FontFamily })
@@ -624,6 +625,15 @@ func (a *AppState) settingsGeneralTab() {
 				return a.T("settings.theme." + v)
 			})
 			a.resetDefaultBtn("ResetTheme", themeModified, func() { a.ResetSettingField("theme") })
+		})
+
+		// Tray / Menu Bar Icon Style (Color / Black / White)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.trayIcon") }).Style(s.Width(170), s.FontSize(13))
+			ui.SelectNamed(a.TrayIconStyleSig, []string{"color", "black", "white"}, func(v string) string {
+				return a.T("settings.trayIcon." + v)
+			}).Label("TrayIconStyleSelect")
+			a.resetDefaultBtn("ResetTrayIcon", trayIconModified, func() { a.ResetSettingField("trayIconStyle") })
 		})
 
 		// Interactive Global Shortcut Recorder (no manual typing!)

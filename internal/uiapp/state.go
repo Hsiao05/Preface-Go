@@ -33,6 +33,7 @@ type Host interface {
 	RegisterShortcut(acc string) error
 	SystemDark() bool
 	RefreshTrayLanguage(lang string)
+	SetTrayIconStyle(style string)
 }
 
 // PendingProtectedReplace holds a text transform result awaiting user confirmation because protected tokens changed.
@@ -97,6 +98,7 @@ type AppState struct {
 	IntentLines       ui.Reader[ui.TextLines]
 	ResultRef         *ui.TextAreaElement
 	ResultLines       ui.Reader[ui.TextLines]
+	EditorAreaBox     ui.Element
 	AtOpen            *ui.Signal[bool]
 	AtQuery           *ui.Signal[string]
 	AtStartRune       int
@@ -205,6 +207,7 @@ type AppState struct {
 	AutoLaunchSig     *ui.Signal[bool]
 	ShowTokenSig      *ui.Signal[bool]
 	ThemeChoice       *ui.Signal[string]
+	TrayIconStyleSig  *ui.Signal[string]
 	CorpusInfoChoice  *ui.Signal[string]
 	MaxQuestionsStr   *ui.Signal[string]
 	RetentionSig      *ui.Signal[string]
@@ -427,6 +430,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		AutoLaunchSig:     ui.NewSignal(cfg.AutoLaunch),
 		ShowTokenSig:      ui.NewSignal(cfg.ShowTokenUsage),
 		ThemeChoice:       ui.NewSignal(cfg.Theme),
+		TrayIconStyleSig:  ui.NewSignal(cfg.TrayIconStyle),
 		CorpusInfoChoice:  ui.NewSignal(cfg.CorpusInfo),
 		MaxQuestionsStr:   ui.NewSignal(fmt.Sprintf("%d", cfg.MaxQuestions)),
 		RetentionSig:      ui.NewSignal(fmt.Sprintf("%d", cfg.SnapshotRetentionMinutes)),
@@ -591,17 +595,17 @@ func (a *AppState) MarkResultStaleIfNeeded() {
 
 // ---------- Resources: Files & Corpora ----------
 
-func (a *AppState) AddFiles(paths []string) []core.FileResource {
+func (a *AppState) addFilesInternal(paths []string) (accepted []core.FileResource, duplicates []core.FileResource) {
 	if len(paths) == 0 {
-		return nil
+		return nil, nil
 	}
 	existing := a.Files.Peek()
-	known := make(map[string]bool, len(existing))
+	known := make(map[string]core.FileResource, len(existing))
 	for _, f := range existing {
-		known[strings.ToLower(f.Path)] = true
+		known[strings.ToLower(f.Path)] = f
 	}
+	dupSeen := make(map[string]bool)
 
-	var accepted []core.FileResource
 	skippedDirWeb := false
 	isLocal := a.Target.Peek() == string(core.TargetLocal)
 	for _, p := range paths {
@@ -610,7 +614,11 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 			continue
 		}
 		key := strings.ToLower(p)
-		if known[key] {
+		if exist, ok := known[key]; ok {
+			if !dupSeen[key] {
+				dupSeen[key] = true
+				duplicates = append(duplicates, exist)
+			}
 			continue
 		}
 		info, err := os.Stat(p)
@@ -622,8 +630,7 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 				skippedDirWeb = true
 				continue
 			}
-			known[key] = true
-			accepted = append(accepted, core.FileResource{
+			res := core.FileResource{
 				Name:       filepath.Base(p),
 				Path:       p,
 				Ext:        "",
@@ -631,25 +638,28 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 				MTime:      info.ModTime().UnixMilli(),
 				Permission: core.PermEditable,
 				IsDir:      true,
-			})
+			}
+			known[key] = res
+			accepted = append(accepted, res)
 			continue
 		}
-		known[key] = true
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")
-		accepted = append(accepted, core.FileResource{
+		res := core.FileResource{
 			Name:       filepath.Base(p),
 			Path:       p,
 			Ext:        ext,
 			Size:       info.Size(),
 			MTime:      info.ModTime().UnixMilli(),
 			Permission: core.PermEditable,
-		})
+		}
+		known[key] = res
+		accepted = append(accepted, res)
 	}
 	if skippedDirWeb {
 		a.SetNotice("warn", a.TPeek("res.folderWebIgnored"))
 	}
 	if len(accepted) == 0 {
-		return nil
+		return nil, duplicates
 	}
 
 	alloc := core.AllocateIDs(core.AllocationInput{
@@ -668,7 +678,23 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 	a.ClearUndoWindow()
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
-	return accepted
+	return accepted, duplicates
+}
+
+func formatDupItems(dups []core.FileResource) string {
+	parts := make([]string, 0, len(dups))
+	for _, f := range dups {
+		parts = append(parts, fmt.Sprintf("%s (@%s)", f.Name, f.ID))
+	}
+	return strings.Join(parts, "、")
+}
+
+func (a *AppState) AddFiles(paths []string) []core.FileResource {
+	added, dups := a.addFilesInternal(paths)
+	if len(dups) > 0 {
+		a.SetNotice("info", a.TPeek("res.dupSkipped", "items", formatDupItems(dups)))
+	}
+	return added
 }
 
 // AddFilesAndInsertRefs adds dropped files and inserts @F1 @F2 at the current caret.
@@ -678,9 +704,10 @@ func (a *AppState) AddFilesAndInsertRefs(paths []string) {
 
 // AddFilesAndInsertRefsAt adds dropped files and inserts @F1 @F2 into target ("intent" | "result")
 // at runeOff (when DropInsertMode == "pointer" && runeOff >= 0) or at the current caret.
+// Already-attached duplicate files are NOT duplicated in the list; instead their existing @ID is inserted directly.
 func (a *AppState) AddFilesAndInsertRefsAt(target string, paths []string, runeOff int) {
-	added := a.AddFiles(paths)
-	if len(added) == 0 {
+	added, dups := a.addFilesInternal(paths)
+	if len(added) == 0 && len(dups) == 0 {
 		return
 	}
 	var sb strings.Builder
@@ -689,7 +716,19 @@ func (a *AppState) AddFilesAndInsertRefsAt(target string, paths []string, runeOf
 		sb.WriteString(f.ID)
 		sb.WriteByte(' ')
 	}
-	a.insertTokenAt(target, sb.String(), runeOff)
+	for _, f := range dups {
+		if f.ID != "" {
+			sb.WriteString("@")
+			sb.WriteString(f.ID)
+			sb.WriteByte(' ')
+		}
+	}
+	if sb.Len() > 0 {
+		a.insertTokenAt(target, sb.String(), runeOff)
+	}
+	if len(dups) > 0 {
+		a.SetNotice("info", a.TPeek("res.dupInserted", "items", formatDupItems(dups)))
+	}
 }
 
 // InsertRefAtCaret inserts @F1 or @C1 into IntentText (replacing active @query if open).
@@ -2818,6 +2857,8 @@ func (a *AppState) ResetSettingField(field string) {
 		a.UILang.Set(def.UILanguage)
 	case "theme":
 		a.ThemeChoice.Set(def.Theme)
+	case "trayIconStyle":
+		a.TrayIconStyleSig.Set(def.TrayIconStyle)
 	case "shortcut":
 		a.ShortcutRecording.Set(false)
 		a.ShortcutInput.Set(def.Shortcut)
@@ -2869,6 +2910,10 @@ func (a *AppState) ApplyGeneralSettings() {
 	cfg := a.Settings.Peek()
 	cfg.UILanguage = a.UILang.Peek()
 	cfg.Theme = a.ThemeChoice.Peek()
+	cfg.TrayIconStyle = a.TrayIconStyleSig.Peek()
+	if cfg.TrayIconStyle != "black" && cfg.TrayIconStyle != "white" {
+		cfg.TrayIconStyle = "color"
+	}
 	cfg.Shortcut = strings.TrimSpace(a.ShortcutInput.Peek())
 	cfg.Zoom = a.ZoomSig.Peek()
 	if cfg.Zoom < 0.7 || cfg.Zoom > 1.5 {
@@ -2916,6 +2961,7 @@ func (a *AppState) ApplyGeneralSettings() {
 		_ = a.Host.SetOpenAtLogin(cfg.AutoLaunch)
 		_ = a.Host.RegisterShortcut(cfg.Shortcut)
 		a.Host.RefreshTrayLanguage(cfg.UILanguage)
+		a.Host.SetTrayIconStyle(cfg.TrayIconStyle)
 	}
 	a.GeneralSaveMsg.Set(a.TPeek("settings.autoSaved"))
 }

@@ -341,8 +341,8 @@ func (a *AppState) RootView() {
 	})
 
 	ui.Watch(func() string {
-		return fmt.Sprintf("%s|%s|%v|%v|%v|%s|%s|%.1f|%.1f|%s|%s",
-			a.UILang.Get(), a.ThemeChoice.Get(),
+		return fmt.Sprintf("%s|%s|%s|%v|%v|%v|%s|%s|%.1f|%.1f|%s|%s",
+			a.UILang.Get(), a.ThemeChoice.Get(), a.TrayIconStyleSig.Get(),
 			a.AutoLaunchSig.Get(), a.AlwaysOnTop.Get(), a.ShowTokenSig.Get(),
 			a.CorpusInfoChoice.Get(), a.FontFamilySig.Get(), a.ZoomSig.Get(), a.FontSizeSig.Get(),
 			a.TransPresetSig.Get(), a.DropInsertModeSig.Get())
@@ -843,7 +843,9 @@ func (a *AppState) editorAreaView() {
 		})
 
 		// Editor body (Original vs Result)
-		ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.PaddingX(12), s.PaddingTop(8), s.PaddingBottom(10)).Children(func() {
+		edBox := ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.PaddingX(12), s.PaddingTop(8), s.PaddingBottom(10))
+		a.EditorAreaBox = edBox
+		edBox.Children(func() {
 			isIntentTab := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 0 })
 			ui.Show(isIntentTab, func() {
 				a.intentEditorView()
@@ -1842,13 +1844,12 @@ func (a *AppState) styleUpDownSelect(styleIDs *ui.Memo[[]string]) {
 	})
 }
 
-// windowDropOverlayView renders a pass-through translucent overlay whenever OS files/folders
-// are dragged over non-editor areas of the window (TopBar / ResourceBar / BottomBar).
+// windowDropOverlayView renders a pass-through translucent overlay around non-editor areas
+// whenever OS files/folders are dragged into the window — even while hovering over the editor,
+// so the user always sees that dropping outside the editor adds files to the file list only.
 func (a *AppState) windowDropOverlayView() {
-	showWinOverlay := ui.NewMemo(func() bool {
-		return a.WindowFileDragOn.Get() && a.EditorDragKind.Get() == ""
-	})
-	ui.Show(showWinOverlay, func() {
+	ui.Show(a.WindowFileDragOn, func() {
+		inEditor := ui.NewMemo(func() bool { return a.EditorDragKind.Get() != "" })
 		layer := ui.Box().Label("WindowDropOverlay").PassThrough(true).Style(
 			s.Position(s.Absolute),
 			s.Top(0),
@@ -1856,37 +1857,106 @@ func (a *AppState) windowDropOverlayView() {
 			s.Right(0),
 			s.Bottom(0),
 			s.ZIndex(35),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Enter(s.Opacity(0)),
-			s.Exit(s.Opacity(0)),
-			animPopup,
 		)
 		layer.Draw(func(p *ui.Painter, r ui.Rect) {
 			dark := a.DarkMode.Get()
 			tok := TokensFor(dark)
-			veil := s.RGBA(240, 246, 255, 0.72)
-			if dark {
-				veil = s.RGBA(18, 24, 34, 0.72)
+			overEd := a.EditorDragKind.Peek() != ""
+
+			veilAlpha := float32(0.72)
+			if overEd {
+				veilAlpha = 0.56
 			}
+			veil := s.RGBA(240, 246, 255, veilAlpha)
+			if dark {
+				veil = s.RGBA(18, 24, 34, veilAlpha)
+			}
+
+			// Punch out the editor area so its own spotlight overlay is never double-tinted
+			ed := a.EditorAreaBox.Bounds()
+			if overEd && ed.W > 20 && ed.H > 20 {
+				ex0 := max(r.X, ed.X+12)
+				ey0 := max(r.Y, ed.Y+8)
+				ex1 := min(r.X+r.W, ed.X+ed.W-12)
+				ey1 := min(r.Y+r.H, ed.Y+ed.H-10)
+
+				// Top strip (TopBar + ResourceBar + TabRow)
+				if topH := ey0 - r.Y; topH > 0 {
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: topH}, veil, 0)
+					if topH > 16 {
+						p.StrokeDashed(ui.Rect{X: r.X + 8, Y: r.Y + 6, W: max(0, r.W-16), H: topH - 12}, tok.Accent, 6, 1.5)
+					}
+				}
+				// Bottom strip (BottomBar)
+				if botH := (r.Y + r.H) - ey1; botH > 0 {
+					p.Fill(ui.Rect{X: r.X, Y: ey1, W: r.W, H: botH}, veil, 0)
+				}
+				// Left & Right thin margins beside editor
+				midH := max(0, ey1-ey0)
+				if leftW := ex0 - r.X; leftW > 0 && midH > 0 {
+					p.Fill(ui.Rect{X: r.X, Y: ey0, W: leftW, H: midH}, veil, 0)
+				}
+				if rightW := (r.X + r.W) - ex1; rightW > 0 && midH > 0 {
+					p.Fill(ui.Rect{X: ex1, Y: ey0, W: rightW, H: midH}, veil, 0)
+				}
+				return
+			}
+
+			// Hovering outside editor: highlight the whole non-editor drop zone clearly
 			p.Fill(r, veil, 0)
 			inset := ui.Rect{X: r.X + 8, Y: r.Y + 8, W: max(0, r.W-16), H: max(0, r.H-16)}
 			p.StrokeDashed(inset, tok.Accent, 8, 2)
 		})
+
+		ui.Effect(func() {
+			_ = a.EditorDragKind.Get()
+			_ = a.DarkMode.Get()
+			_ = a.WindowFileDragOn.Get()
+			layer.Repaint()
+		})
+
 		layer.Children(func() {
-			ui.Row().PassThrough(true).Style(
-				s.PaddingX(18),
-				s.PaddingY(12),
-				s.Gap(10),
+			ui.Column().PassThrough(true).Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
 				s.Align(s.Center),
-				s.Radius(10),
-				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).PopupBg }),
-				s.BorderWidth(1.5),
-				s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.25)}),
+				s.Justify(func() s.Alignment {
+					if inEditor.Get() {
+						return s.Start
+					}
+					return s.Center
+				}),
+				s.PaddingTop(func() float32 {
+					if inEditor.Get() {
+						return 18
+					}
+					return 0
+				}),
 			).Children(func() {
-				ui.Icon(iconFolderOpen20).Style(s.Size(20, 20), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
-				ui.Text(func() string { return a.T("drag.windowAddFiles") }).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.NoWrap(true))
+				ui.Row().PassThrough(true).Style(
+					s.PaddingX(16),
+					s.PaddingY(9),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Radius(10),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).PopupBg }),
+					s.BorderWidth(1.5),
+					s.BorderColor(func() s.Color {
+						if inEditor.Get() {
+							return TokensFor(a.DarkMode.Get()).AccentBorder
+						}
+						return TokensFor(a.DarkMode.Get()).Accent
+					}),
+					s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(0, 0, 0, 0.22)}),
+				).Children(func() {
+					ui.Icon(iconFolderOpen20).Style(s.Size(18, 18), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
+					ui.Text(func() string {
+						if inEditor.Get() {
+							return a.T("drag.windowDropHint")
+						}
+						return a.T("drag.windowAddFiles")
+					}).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.NoWrap(true))
+				})
 			})
 		})
 	})

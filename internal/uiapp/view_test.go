@@ -1,7 +1,10 @@
 package uiapp
 
 import (
+	"bytes"
 	"fmt"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,9 +21,10 @@ import (
 )
 
 type fakeHost struct {
-	clipboard string
-	pinned    bool
-	dark      bool
+	clipboard     string
+	pinned        bool
+	dark          bool
+	trayIconStyle string
 }
 
 func (f *fakeHost) PickFiles() ([]string, error)      { return nil, nil }
@@ -32,6 +36,7 @@ func (f *fakeHost) SetOpenAtLogin(on bool) error      { return nil }
 func (f *fakeHost) RegisterShortcut(acc string) error { return nil }
 func (f *fakeHost) SystemDark() bool                  { return f.dark }
 func (f *fakeHost) RefreshTrayLanguage(lang string)   {}
+func (f *fakeHost) SetTrayIconStyle(style string)     { f.trayIconStyle = style }
 
 func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	dir := t.TempDir()
@@ -547,8 +552,79 @@ func TestDropCaretPositionAndOverlays(t *testing.T) {
 	if !tt.HasText("松开添加到文本中作为 @引用") {
 		t.Fatalf("expected editor file drop spotlight hint, texts=%v", tt.Texts())
 	}
-	if tt.HasText("松开添加到文件列表") {
-		t.Fatalf("expected window overlay hidden while hovering editor")
+	if !tt.HasText("拖到此处：添加到文件列表") {
+		t.Fatalf("expected surrounding non-editor reminder visible while hovering editor, texts=%v", tt.Texts())
+	}
+
+	// 4. Verify duplicate file drop feedback:
+	// - onto window/list: skips & shows notice with @F1
+	// - onto editor (Option A): skips duplicating in list, directly inserts existing @F1 at drop point, and shows notice
+	dupFile := filepath.Join(dir, "dup.md")
+	_ = os.WriteFile(dupFile, []byte("hello"), 0o600)
+	app.AddFiles([]string{dupFile})
+	app.ClearNotice()
+	app.AddFiles([]string{dupFile})
+	if len(app.Files.Peek()) != 1 || !strings.Contains(app.NoticeText.Peek(), "重复文件") || !strings.Contains(app.NoticeText.Peek(), "@F1") {
+		t.Fatalf("expected duplicate file skip notice, files=%d notice=%q", len(app.Files.Peek()), app.NoticeText.Peek())
+	}
+	app.IntentText.Set("头尾")
+	app.AddFilesAndInsertRefsAt("intent", []string{dupFile}, 1)
+	if len(app.Files.Peek()) != 1 || app.IntentText.Peek() != "头@F1 尾" || !strings.Contains(app.NoticeText.Peek(), "@F1") {
+		t.Fatalf("expected Option A duplicate editor drop to insert existing @F1 without duplicating list, files=%d text=%q notice=%q",
+			len(app.Files.Peek()), app.IntentText.Peek(), app.NoticeText.Peek())
+	}
+
+	// 5. Verify TrayIconStyle setting & BuildTrayIconPNG (color / black / white knocked-out bars)
+	host := app.Host.(*fakeHost)
+	app.TrayIconStyleSig.Set("black")
+	app.ApplyGeneralSettings()
+	if host.trayIconStyle != "black" || st.LoadSettings().TrayIconStyle != "black" {
+		t.Fatalf("expected trayIconStyle=black applied & persisted, got host=%q store=%q", host.trayIconStyle, st.LoadSettings().TrayIconStyle)
+	}
+	app.ResetSettingField("trayIconStyle")
+	if host.trayIconStyle != "color" || st.LoadSettings().TrayIconStyle != "color" {
+		t.Fatalf("expected trayIconStyle reset to color")
+	}
+
+	rawIcon, err := os.ReadFile(filepath.Join("..", "..", "assets", "icon.png"))
+	if err != nil {
+		t.Fatalf("read assets/icon.png: %v", err)
+	}
+	for _, styleName := range []string{"color", "black", "white"} {
+		outPNG, err := BuildTrayIconPNG(rawIcon, styleName)
+		if err != nil {
+			t.Fatalf("BuildTrayIconPNG(%s): %v", styleName, err)
+		}
+		img, err := png.Decode(bytes.NewReader(outPNG))
+		if err != nil {
+			t.Fatalf("decode %s png: %v", styleName, err)
+		}
+		if img.Bounds().Dx() != 64 || img.Bounds().Dy() != 64 {
+			t.Fatalf("expected 64x64 icon for %s, got %v", styleName, img.Bounds())
+		}
+		// (8, 32) is solid squircle body; (25, 27) is inside a white horizontal bar
+		bodyPx := color.NRGBAModel.Convert(img.At(8, 32)).(color.NRGBA)
+		barPx := color.NRGBAModel.Convert(img.At(25, 27)).(color.NRGBA)
+		switch styleName {
+		case "black":
+			if bodyPx.A < 250 || bodyPx.R != 0 || bodyPx.G != 0 || bodyPx.B != 0 {
+				t.Fatalf("expected pure opaque black body, got %+v", bodyPx)
+			}
+			if barPx.A != 0 {
+				t.Fatalf("expected white bar knocked out to transparent in black icon, got %+v", barPx)
+			}
+		case "white":
+			if bodyPx.A < 250 || bodyPx.R != 255 || bodyPx.G != 255 || bodyPx.B != 255 {
+				t.Fatalf("expected pure opaque white body, got %+v", bodyPx)
+			}
+			if barPx.A != 0 {
+				t.Fatalf("expected white bar knocked out to transparent in white icon, got %+v", barPx)
+			}
+		case "color":
+			if bodyPx.A < 250 || bodyPx.B < 150 || barPx.A < 250 || barPx.R < 240 {
+				t.Fatalf("expected blue body and white bar in color icon, body=%+v bar=%+v", bodyPx, barPx)
+			}
+		}
 	}
 
 	app.UpdateEditorDropPoint("intent", "ref", "F1", ui.Point{X: 120, Y: 220})

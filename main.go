@@ -194,6 +194,20 @@ func (h *desktopHost) RefreshTrayLanguage(lang string) {
 	}
 }
 
+func (h *desktopHost) SetTrayIconStyle(style string) {
+	h.mu.Lock()
+	tray := h.tray
+	h.mu.Unlock()
+	if tray == nil {
+		return
+	}
+	pngBytes, err := uiapp.BuildTrayIconPNG(appIconPNG, style)
+	if err != nil {
+		pngBytes = trayIconPNG
+	}
+	tray.SetIcon(pngBytes, false)
+}
+
 func main() {
 	// Keep dev builds isolated from production data and single-instance lock.
 	isDev := os.Getenv("PREFACE_GO_DEV") == "1"
@@ -281,11 +295,15 @@ func main() {
 		win.OnResize(saveBounds)
 		win.OnMove(saveBounds)
 
-		// System tray
+		// System tray / menu bar icon (respects saved color / black / white style)
+		initTrayIcon, err := uiapp.BuildTrayIconPNG(appIconPNG, cfg.TrayIconStyle)
+		if err != nil {
+			initTrayIcon = trayIconPNG
+		}
 		tray, err := mygo.NewTray(mygo.TrayOptions{
 			ID:             appID,
-			Icon:           trayIconPNG,
-			IconIsTemplate: true,
+			Icon:           initTrayIcon,
+			IconIsTemplate: false,
 			ToolTip:        "序 · Preface Go",
 			Menu:           host.buildTrayMenu(cfg.UILanguage),
 		})
