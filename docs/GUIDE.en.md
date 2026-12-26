@@ -223,7 +223,7 @@ Click **`Prompts`** (bottom row 1, left-aligned, or `Ctrl/Cmd + L`) to store reu
 All settings **auto-save** and scale responsively down to the minimum window size (`640×520`) and up to `150%` UI zoom. Any modified option displays a small refresh icon on the right with tooltip **Reset to default**.
 
 - **General**: UI Language (`zh` / `en`), Appearance (`System` / `Light` / `Dark`), Tray / Menu Bar Icon (**Color / Monochrome Black / Monochrome White** with knocked-out transparent bars), keyboard-captured Global Shortcut (platform-aware display), UI Zoom (`70%–150%`), system-installed Font Family & Font Size (`11–22 px`), Translation Target (+ custom language), Drop Insert Position, Corpus Info level, Max Clarify Questions (`0–5`), Launch at Login, Always on Top, Show Token Usage.
-- **Text Models**: 9 provider presets + service capsules + connection test.
+- **Text Models**: 9 provider presets + service capsules + Temperature (default `0.3`, range `0–2`), Max Tokens (default `4096`, range `256–128000`), Timeout in seconds (default `120 s`, range `10–600 s`, each with per-field reset-to-default) + connection test.
 - **Speech Models**: 5 STT presets + service capsules.
 - **Prompts & Styles**: Customize built-in prompt blocks (`Output Protocol` locked), independent templates (including `Organize` and `Clean Text`), and styles; create, duplicate, rename, and delete custom styles with `---`-separated style samples.
 - **History**: Automatic snapshots on clear/copy with configurable **Retention Duration** (10 min – 24 hr, or Never delete), instant pruning, restore, and clear-all.

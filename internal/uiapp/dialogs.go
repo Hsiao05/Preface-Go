@@ -1007,6 +1007,37 @@ func (a *AppState) settingsModelTab() {
 			}).Style(s.Grow(1), s.MinWidth(0))
 		})
 
+		tempMod := ui.NewMemo(func() bool { return strings.TrimSpace(a.ProfTempStr.Get()) != "0.3" })
+		maxTokMod := ui.NewMemo(func() bool { return strings.TrimSpace(a.ProfMaxTokensStr.Get()) != "4096" })
+		timeoutMod := ui.NewMemo(func() bool { return strings.TrimSpace(a.ProfTimeoutStr.Get()) != "120" })
+
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.T("settings.temperature") }).Style(s.FontSize(12.5), s.NoWrap(true))
+				ui.TextInput(a.ProfTempStr).Label("ProfTempInput").Placeholder("0.3").Style(s.Width(68))
+				a.resetDefaultBtn("ResetProfTemp", tempMod, func() {
+					a.ProfTempStr.Set("0.3")
+					a.SaveCurrentProfileForm()
+				})
+			})
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.T("settings.maxTokens") }).Style(s.FontSize(12.5), s.NoWrap(true))
+				ui.TextInput(a.ProfMaxTokensStr).Label("ProfMaxTokensInput").Placeholder("4096").Style(s.Width(84))
+				a.resetDefaultBtn("ResetProfMaxTokens", maxTokMod, func() {
+					a.ProfMaxTokensStr.Set("4096")
+					a.SaveCurrentProfileForm()
+				})
+			})
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.T("settings.timeoutSec") }).Style(s.FontSize(12.5), s.NoWrap(true))
+				ui.TextInput(a.ProfTimeoutStr).Label("ProfTimeoutInput").Placeholder("120").Style(s.Width(72))
+				a.resetDefaultBtn("ResetProfTimeout", timeoutMod, func() {
+					a.ProfTimeoutStr.Set("120")
+					a.SaveCurrentProfileForm()
+				})
+			})
+		})
+
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			fluentOutlineBtn("TestLLM", iconCheck16, func() string { return a.T("settings.testConn") }, func() { a.TestCurrentProfile() })
 			fluentOutlineBtn("DeleteLLM", iconDelete16, func() string { return a.T("settings.deleteProfile") }, func() { a.DeleteSelectedProfile() })

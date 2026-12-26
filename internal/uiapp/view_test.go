@@ -662,6 +662,21 @@ func TestSettingsDialogFitsSmallWindowAndHighZoom(t *testing.T) {
 	if app.ShowSettings.Peek() {
 		t.Fatalf("expected Settings dialog closed cleanly")
 	}
+
+	// Verify Text Model Temperature / MaxTokens / Timeout persistence
+	app.NewProfile()
+	app.ProfName.Set("CustomTemp")
+	app.ProfBaseURL.Set("https://api.deepseek.com/v1")
+	app.ProfModel.Set("deepseek-chat")
+	app.ProfTempStr.Set("0.7")
+	app.ProfMaxTokensStr.Set("8192")
+	app.ProfTimeoutStr.Set("180")
+	app.SaveCurrentProfileForm()
+
+	saved := st.GetCurrentProfile()
+	if saved == nil || saved.Temperature != 0.7 || saved.MaxTokens != 8192 || saved.TimeoutMs != 180000 {
+		t.Fatalf("expected temperature=0.7 maxTokens=8192 timeoutMs=180000, got %+v", saved)
+	}
 }
 
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {

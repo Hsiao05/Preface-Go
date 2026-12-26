@@ -361,7 +361,7 @@ func (a *AppState) RootView() {
 		a.debounce("general", 500*time.Millisecond, a.ApplyGeneralSettings)
 	})
 	ui.Watch(func() string {
-		return a.ProfName.Get() + "|" + a.ProfFormat.Get() + "|" + a.ProfBaseURL.Get() + "|" + a.ProfModel.Get() + "|" + a.ProfAPIKey.Get()
+		return a.ProfName.Get() + "|" + a.ProfFormat.Get() + "|" + a.ProfBaseURL.Get() + "|" + a.ProfModel.Get() + "|" + a.ProfTempStr.Get() + "|" + a.ProfMaxTokensStr.Get() + "|" + a.ProfTimeoutStr.Get() + "|" + a.ProfAPIKey.Get()
 	}, func(_, prev string) {
 		if prev == "" || a.suppressSave || !a.ShowSettings.Peek() {
 			return

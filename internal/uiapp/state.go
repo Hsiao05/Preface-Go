@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -170,6 +171,9 @@ type AppState struct {
 	ProfFormat       *ui.Signal[string]
 	ProfBaseURL      *ui.Signal[string]
 	ProfModel        *ui.Signal[string]
+	ProfTempStr      *ui.Signal[string]
+	ProfMaxTokensStr *ui.Signal[string]
+	ProfTimeoutStr   *ui.Signal[string]
 	ProfAPIKey       *ui.Signal[string]
 	ProfHasKey       *ui.Signal[bool]
 	ProfTestMsg      *ui.Signal[string]
@@ -393,6 +397,9 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		ProfFormat:       ui.NewSignal(string(core.FormatOpenAI)),
 		ProfBaseURL:      ui.NewSignal(""),
 		ProfModel:        ui.NewSignal(""),
+		ProfTempStr:      ui.NewSignal("0.3"),
+		ProfMaxTokensStr: ui.NewSignal("4096"),
+		ProfTimeoutStr:   ui.NewSignal("120"),
 		ProfAPIKey:       ui.NewSignal(""),
 		ProfHasKey:       ui.NewSignal(false),
 		ProfTestMsg:      ui.NewSignal(""),
@@ -2542,6 +2549,9 @@ func (a *AppState) loadSelectedProfileForm(pf store.ProfilesFile) {
 		a.ProfFormat.Set(string(core.FormatOpenAI))
 		a.ProfBaseURL.Set("https://api.deepseek.com/v1")
 		a.ProfModel.Set("deepseek-chat")
+		a.ProfTempStr.Set("0.3")
+		a.ProfMaxTokensStr.Set("4096")
+		a.ProfTimeoutStr.Set("120")
 		a.ProfAPIKey.Set("")
 		a.ProfHasKey.Set(false)
 		a.ModelPresetSig.Set("deepseek")
@@ -2552,6 +2562,21 @@ func (a *AppState) loadSelectedProfileForm(pf store.ProfilesFile) {
 	a.ProfFormat.Set(string(p.Format))
 	a.ProfBaseURL.Set(p.BaseURL)
 	a.ProfModel.Set(p.Model)
+	temp := p.Temperature
+	if temp < 0 || temp > 2 {
+		temp = 0.3
+	}
+	maxTok := p.MaxTokens
+	if maxTok < 256 {
+		maxTok = 4096
+	}
+	timeoutSec := p.TimeoutMs / 1000
+	if timeoutSec < 10 {
+		timeoutSec = 120
+	}
+	a.ProfTempStr.Set(strconv.FormatFloat(temp, 'f', -1, 64))
+	a.ProfMaxTokensStr.Set(strconv.Itoa(maxTok))
+	a.ProfTimeoutStr.Set(strconv.Itoa(timeoutSec))
 	a.ProfAPIKey.Set("")
 	a.ProfHasKey.Set(a.Store.Secrets().Has(p.ID))
 	a.ModelPresetSig.Set(core.MatchTextModelPreset(p.BaseURL, p.Format))
@@ -2600,6 +2625,9 @@ func (a *AppState) NewProfile() {
 	a.ProfFormat.Set(string(core.FormatOpenAI))
 	a.ProfBaseURL.Set("")
 	a.ProfModel.Set("")
+	a.ProfTempStr.Set("0.3")
+	a.ProfMaxTokensStr.Set("4096")
+	a.ProfTimeoutStr.Set("120")
 	a.ProfAPIKey.Set("")
 	a.ProfHasKey.Set(false)
 	a.ProfTestMsg.Set("")
@@ -2620,6 +2648,15 @@ func (a *AppState) SaveCurrentProfileForm() {
 	prof.Format = core.APIFormat(a.ProfFormat.Peek())
 	prof.BaseURL = strings.TrimSpace(a.ProfBaseURL.Peek())
 	prof.Model = strings.TrimSpace(a.ProfModel.Peek())
+	if v, err := strconv.ParseFloat(strings.TrimSpace(a.ProfTempStr.Peek()), 64); err == nil && v >= 0 && v <= 2 {
+		prof.Temperature = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(a.ProfMaxTokensStr.Peek())); err == nil && v >= 256 && v <= 128000 {
+		prof.MaxTokens = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(a.ProfTimeoutStr.Peek())); err == nil && v >= 10 && v <= 600 {
+		prof.TimeoutMs = v * 1000
+	}
 
 	pf, err := a.Store.SaveProfile(prof)
 	if err != nil {
