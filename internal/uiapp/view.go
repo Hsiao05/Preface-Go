@@ -1591,28 +1591,14 @@ func (a *AppState) bottomBarView() {
 			)
 			ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(4)).Children(func() {
 				ui.Text(func() string { return a.T("top.style") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-				ui.SelectNamed(a.StyleID, styleIDs, func(id string) string {
-					for _, it := range a.StyleItems.Get() {
-						if it.ID == id {
-							if it.Builtin {
-								if st, ok := core.FindBuiltinStyle(id); ok {
-									if a.UILang.Get() == "en" {
-										return st.NameEn
-									}
-									return st.NameZh
-								}
-							}
-							return it.Name
-						}
-					}
-					return id
-				}).Label("Style").Style(s.MaxWidth(148))
+				a.styleUpDownSelect(styleIDs)
 			})
 		})
 
 		isResultTab := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 1 })
 
 		// Row 2: Action buttons
+		// Left: [整理表达] [文本清洗]  |  Spacer  |  Status  [优化提示词]  [一键复制]
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Gap(8),
@@ -1620,8 +1606,12 @@ func (a *AppState) bottomBarView() {
 			s.Wrap(true),
 		).Children(func() {
 			fluentOutlineBtn("OrganizeBtn", iconEdit20, func() string { return a.T("action.organize") }, func() {
-				a.RunTextTransform("organize")
+				a.RunActiveOrganize()
 			}).Disabled(a.Busy).Style(s.Width(leftBtnWidth), s.Justify(s.Center), s.PaddingX(10), s.Shrink(0))
+
+			fluentOutlineBtn("TextCleanup", iconTidy20, func() string { return a.T("action.cleanup") }, func() {
+				a.StartTextCleanup()
+			}).Disabled(a.Busy).Style(s.Shrink(0))
 
 			ui.Spacer()
 
@@ -1639,10 +1629,6 @@ func (a *AppState) bottomBarView() {
 				}
 				return fmt.Sprintf("%d 字", n)
 			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-
-			fluentOutlineBtn("TextCleanup", iconTidy20, func() string { return a.T("action.cleanup") }, func() {
-				a.StartTextCleanup()
-			}).Disabled(a.Busy)
 
 			// Optimize vs Cancel: Primary blue on Original tab; standard neutral outline on Result tab
 			ui.Show(a.Busy, func() {
@@ -1694,6 +1680,88 @@ func (a *AppState) bottomBarView() {
 				}, func() { a.StartCopyPrompt() }).Disabled(a.Busy)
 			})
 		})
+	})
+}
+
+func (a *AppState) styleNameByID(id string) string {
+	for _, it := range a.StyleItems.Get() {
+		if it.ID == id {
+			if it.Builtin {
+				if st, ok := core.FindBuiltinStyle(id); ok {
+					if a.UILang.Get() == "en" {
+						return st.NameEn
+					}
+					return st.NameZh
+				}
+			}
+			return it.Name
+		}
+	}
+	return id
+}
+
+// styleUpDownSelect renders a native SelectBase with an up-down double chevron,
+// suited for bottom-bar placement where the option list opens upward.
+func (a *AppState) styleUpDownSelect(styleIDs *ui.Memo[[]string]) {
+	sel := ui.SelectBase(a.StyleID)
+	sel.Trigger.Label("Style").Style(
+		s.MinWidth(112),
+		s.MaxWidth(148),
+		s.PaddingX(10),
+		s.PaddingY(5),
+		s.Gap(6),
+		s.Radius(4),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Background(s.Palette.Surface),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		animHover,
+	).Children(func() {
+		ui.Text(func() string { return a.styleNameByID(a.StyleID.Get()) }).Style(
+			s.FontSize(13),
+			s.SingleLine(true),
+			s.Ellipsis("…"),
+			s.Grow(1),
+		)
+		ui.Icon(iconChevronUpDown16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+	})
+
+	sel.Popup(func(panel ui.Element) {
+		panel.Style(
+			s.MinWidth(140),
+			s.Padding(4),
+			s.Gap(2),
+			s.Radius(6),
+			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).PopupBg }),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.Shadow(s.BoxShadow{Y: -4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.25)}),
+		)
+		for _, id := range styleIDs.Get() {
+			optID := id
+			item := sel.Item(optID)
+			item.Label(func() string { return a.styleNameByID(optID) }).Style(
+				s.Width(s.Fill),
+				s.PaddingX(8),
+				s.PaddingY(6),
+				s.Gap(6),
+				s.Radius(4),
+				s.Align(s.Center),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+			).Children(func() {
+				isSelected := ui.NewMemo(func() bool { return a.StyleID.Get() == optID })
+				ui.Box().Style(s.Size(14, 14), s.Align(s.Center), s.Justify(s.Center), s.Shrink(0)).Children(func() {
+					ui.Show(isSelected, func() {
+						ui.Icon(iconCheck16).Style(s.Size(13, 13), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
+					})
+				})
+				ui.Text(func() string { return a.styleNameByID(optID) }).Style(s.FontSize(13), s.NoWrap(true))
+			})
+		}
 	})
 }
 

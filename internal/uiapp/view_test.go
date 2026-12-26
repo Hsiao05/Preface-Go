@@ -343,8 +343,8 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	}
 	app.ActiveTab.Set(0)
 	tt.Frame()
-	if !tt.HasText("复制提示词") {
-		t.Fatalf("expected Original tab to show 复制提示词 button, texts=%v", tt.Texts())
+	if !tt.HasText("一键复制") {
+		t.Fatalf("expected Original tab to also show 一键复制 button, texts=%v", tt.Texts())
 	}
 }
 
@@ -407,6 +407,87 @@ func TestTextCleanupClarifyFlowWithMockLLM(t *testing.T) {
 	if app.ActiveTab.Peek() != 1 || !strings.Contains(app.ResultText.Peek(), "Alice") || app.ResultPreview.Peek() {
 		t.Fatalf("expected raw JSON result in Result tab, tab=%d preview=%v text=%q",
 			app.ActiveTab.Peek(), app.ResultPreview.Peek(), app.ResultText.Peek())
+	}
+}
+
+func TestActiveTabTargetsForOrganizeAndCleanup(t *testing.T) {
+	var seenBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var bodyBuf strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Body.Read(buf)
+			if n > 0 {
+				bodyBuf.Write(buf[:n])
+			}
+			if err != nil {
+				break
+			}
+		}
+		seenBodies = append(seenBodies, bodyBuf.String())
+		if strings.Contains(bodyBuf.String(), `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"【结果】\n清洗后的结果内容"}}]}`)
+			fmt.Fprintln(w, `data: [DONE]`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, `{"choices":[{"message":{"content":"整理后的结果内容"}}]}`)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	st := store.New(dir, store.NewMemorySecretStore())
+	prof := store.DefaultProfile("p1", "Mock")
+	prof.BaseURL = srv.URL + "/v1"
+	prof.Model = "mock-chat"
+	_, _ = st.SaveProfile(prof)
+	_ = st.Secrets().Set("p1", "sk-mock")
+
+	app := NewAppState(st, &fakeHost{})
+	app.LLM = &llm.Client{HTTP: srv.Client()}
+	_ = ui.NewTester(app.RootView, 900, 720)
+	app.PostFn = func(fn func()) { fn() }
+
+	app.IntentText.Set("ORIGINAL_SENTINEL")
+	app.ResultText.Set("RESULT_SENTINEL")
+
+	// 1. On Result tab: RunActiveOrganize must send RESULT_SENTINEL and update ResultText (preserving IntentText)
+	app.ActiveTab.Set(1)
+	app.RunActiveOrganize()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && app.Busy.Peek() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(seenBodies) != 1 || !strings.Contains(seenBodies[0], "RESULT_SENTINEL") || strings.Contains(seenBodies[0], "ORIGINAL_SENTINEL") {
+		t.Fatalf("expected organize on Result tab to read ResultText only, body=%v", seenBodies)
+	}
+	if app.ResultText.Peek() != "整理后的结果内容" || app.IntentText.Peek() != "ORIGINAL_SENTINEL" {
+		t.Fatalf("expected ResultText updated and IntentText preserved, intent=%q result=%q", app.IntentText.Peek(), app.ResultText.Peek())
+	}
+
+	// 2. On Result tab: StartTextCleanup must read current ResultText directly
+	app.StartTextCleanup()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && app.Busy.Peek() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(seenBodies) != 2 || !strings.Contains(seenBodies[1], "整理后的结果内容") || strings.Contains(seenBodies[1], "ORIGINAL_SENTINEL") {
+		t.Fatalf("expected cleanup on Result tab to read ResultText only, body=%v", seenBodies)
+	}
+	if app.ResultText.Peek() != "清洗后的结果内容" {
+		t.Fatalf("expected cleaned result in ResultText, got %q", app.ResultText.Peek())
+	}
+
+	// 3. On Original tab: RunActiveOrganize must read IntentText
+	app.ActiveTab.Set(0)
+	app.RunActiveOrganize()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && app.Busy.Peek() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(seenBodies) != 3 || !strings.Contains(seenBodies[2], "ORIGINAL_SENTINEL") {
+		t.Fatalf("expected organize on Original tab to read IntentText, body=%v", seenBodies)
 	}
 }
 

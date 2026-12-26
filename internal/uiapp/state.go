@@ -1466,9 +1466,22 @@ func (a *AppState) SwitchResultMode(target core.ResolvedMode) {
 	}()
 }
 
-// RunTextTransform executes Tidy / PolishExpression / Translate on IntentText with protected-token confirmation.
+// RunTextTransform executes Tidy / PolishExpression / Organize / Translate on IntentText with protected-token confirmation.
 func (a *AppState) RunTextTransform(action string) {
 	a.runTransformOn("intent", action, strings.TrimSpace(a.IntentText.Peek()))
+}
+
+// RunActiveOrganize organizes whichever tab is currently active:
+// on the Result tab (when non-empty), it organizes ResultText in-place;
+// on the Original tab, it organizes IntentText in-place.
+func (a *AppState) RunActiveOrganize() {
+	if a.ActiveTab.Peek() == 1 {
+		if res := strings.TrimSpace(a.ResultText.Peek()); res != "" {
+			a.runTransformOn("result", "organize", res)
+			return
+		}
+	}
+	a.runTransformOn("intent", "organize", strings.TrimSpace(a.IntentText.Peek()))
 }
 
 // RunResultTranslate translates ResultText into the user's configured target language in-place.
@@ -1611,12 +1624,22 @@ func shouldPreviewCleanupResult(text string) bool {
 }
 
 // StartTextCleanup runs smart faithful cleanup & structure parsing (webpages, AI chats, social threads, CSV/tables).
-// When the format/condensation choice is ambiguous (e.g. messy CSV or social comments), it opens the fullscreen
-// ClarifyOverlay in "cleanup" mode and streams the final cleaned output into the Result tab.
+// On the Result tab (when ResultText is non-empty), it cleans ResultText directly;
+// on the Original tab, it cleans IntentText, attached corpora, and CSV/text files.
+// When the format/condensation choice is ambiguous, it opens ClarifyOverlay in "cleanup" mode
+// and streams the final cleaned output into the Result tab.
 func (a *AppState) StartTextCleanup() {
-	srcText := strings.TrimSpace(a.IntentText.Peek())
-	corpora := append([]core.CorpusResource(nil), a.Corpora.Peek()...)
-	files := append([]core.FileResource(nil), a.Files.Peek()...)
+	var srcText string
+	var corpora []core.CorpusResource
+	var files []core.FileResource
+
+	if a.ActiveTab.Peek() == 1 && strings.TrimSpace(a.ResultText.Peek()) != "" {
+		srcText = strings.TrimSpace(a.ResultText.Peek())
+	} else {
+		srcText = strings.TrimSpace(a.IntentText.Peek())
+		corpora = append([]core.CorpusResource(nil), a.Corpora.Peek()...)
+		files = append([]core.FileResource(nil), a.Files.Peek()...)
+	}
 
 	var fileName, fileExt string
 	fileTruncated := false

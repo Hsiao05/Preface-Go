@@ -62,7 +62,7 @@ var catalog = map[string][2]string{
 	"action.cleanup":    {"文本清洗", "Clean Text"},
 	"action.cleaning":   {"正在清洗与解析文本…", "Cleaning & parsing…"},
 	"action.translate":  {"翻译", "Translate"},
-	"action.copy":         {"复制提示词", "Copy Prompt"},
+	"action.copy":         {"一键复制", "Copy Now"},
 	"action.copyOneClick": {"一键复制", "Copy Now"},
 	"action.copied":       {"已复制", "Copied"},
 	"action.cancel":     {"取消", "Cancel"},
