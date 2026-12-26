@@ -1214,7 +1214,7 @@ func (a *AppState) settingsHistoryTab() {
 
 func (a *AppState) settingsAboutTab() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(10)).Children(func() {
-		ui.Text("序 · Preface Go  v0.5.3").Style(s.FontSize(18), s.FontWeight(s.Bold))
+		ui.Text("序 · Preface Go  v0.5.4").Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Text(func() string { return a.T("settings.aboutDesc") }).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Data directory: " + a.Store.Dir()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Engine: Go + MyGo Native UI (Fluent v9 Icons · Zero WebView · Zero CGO)").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))

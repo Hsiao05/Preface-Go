@@ -294,3 +294,36 @@ func TestAssemblePromptFolderInLocalAndWebCheck(t *testing.T) {
 		t.Fatalf("expected folder-web warning in web mode, got %+v", check.Issues)
 	}
 }
+
+func TestCleanupDetectionAndPrompts(t *testing.T) {
+	if !DetectTabularHint("csv", "a,b,c\n1,2,3") {
+		t.Fatalf("expected csv extension detected as tabular")
+	}
+	if !DetectTabularHint("", "name,role,note\nalice,pm,ok\nbob,dev,ok") {
+		t.Fatalf("expected comma-separated rows detected as tabular")
+	}
+	if DetectTabularHint("", "这是一段普通的中文需求说明。") {
+		t.Fatalf("plain prose must not be detected as tabular")
+	}
+	if !DetectSocialThreadHint("说点什么...\n展开更多回复\n作者赞过\n回复 小明：哈哈[笑哭R]") {
+		t.Fatalf("expected social thread detected")
+	}
+
+	org := BuildOrganizeMessages("嗯那个我想整理一下 /review @F1", nil, DefaultStyleID, false)
+	if len(org) != 2 || !strings.Contains(org[0].Content, "整理表达") {
+		t.Fatalf("unexpected organize prompt: %+v", org)
+	}
+
+	sys := BuildCleanupSystemPrompt(nil, 2)
+	if !strings.Contains(sys, "RFC 8259") || !strings.Contains(sys, "最多 2 个") {
+		t.Fatalf("expected cleanup system prompt with RFC 8259 & maxQuestions=2")
+	}
+	msg := BuildCleanupUserMessage(CleanupInputParams{
+		SourceText: "a,b,c\n1,2,3\n4,5,6",
+		IsTabular:  true,
+		IsSocial:   false,
+	})
+	if !strings.Contains(msg, "CSV/TSV") || !strings.Contains(msg, "【待清洗文本】") {
+		t.Fatalf("unexpected cleanup user message: %s", msg)
+	}
+}

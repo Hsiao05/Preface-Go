@@ -1391,7 +1391,12 @@ func (a *AppState) clarifyPanelView() {
 				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
 			).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-					ui.Text(func() string { return a.T("clarify.title") }).Style(s.FontWeight(s.Semibold), s.FontSize(16))
+					ui.Text(func() string {
+						if a.ClarifyMode.Get() == "cleanup" {
+							return a.T("cleanup.clarifyTitle")
+						}
+						return a.T("clarify.title")
+					}).Style(s.FontWeight(s.Semibold), s.FontSize(16))
 					fluentSubtleBtn("CorrectIntentToggle", iconEdit16, func() string { return a.T("clarify.correctBtn") }, func() {
 						a.ClarifyCorrectOpen.Set(!a.ClarifyCorrectOpen.Peek())
 					})
@@ -1516,9 +1521,26 @@ func (a *AppState) clarifyPanelView() {
 					s.TextColor(s.Palette.TextMuted),
 				)
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					fluentOutlineBtn("SkipClarify", nil, func() string { return a.T("clarify.skip") }, func() { a.SubmitClarify(true) })
+					fluentOutlineBtn("SkipClarify", nil, func() string {
+						if a.ClarifyMode.Get() == "cleanup" {
+							return a.T("cleanup.skip")
+						}
+						return a.T("clarify.skip")
+					}, func() {
+						if a.ClarifyMode.Peek() == "cleanup" {
+							a.SubmitCleanupClarify(true)
+							return
+						}
+						a.SubmitClarify(true)
+					})
 					fluentOutlineBtn("CloseClarify", nil, func() string { return a.T("clarify.close") }, func() { a.ClarifyOpen.Set(false) })
-					ui.PrimaryButton(func() string { return a.T("clarify.submit") }).Label("SubmitClarify").OnClick(func() { a.SubmitClarify(false) })
+					ui.PrimaryButton(func() string { return a.T("clarify.submit") }).Label("SubmitClarify").OnClick(func() {
+						if a.ClarifyMode.Peek() == "cleanup" {
+							a.SubmitCleanupClarify(false)
+							return
+						}
+						a.SubmitClarify(false)
+					})
 				})
 			})
 		})
@@ -1602,8 +1624,14 @@ func (a *AppState) bottomBarView() {
 		s.BorderColor(s.Palette.Border),
 		s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
 	).Children(func() {
-		// Row 1: Centered sliding segmented control (Markdown | 自动 | 简单)
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+		// Row 1: 3-column symmetric row keeps [Markdown | 自动 | 简单] mathematically centered
+		// while placing [Prompt 库] flush-left with guaranteed zero overlap.
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.Basis(0), s.Justify(s.Start), s.Align(s.Center)).Children(func() {
+				fluentOutlineBtn("PromptLibrary", iconLibrary20, func() string { return a.T("top.promptLib") }, func() {
+					a.OpenPromptLibrary()
+				})
+			})
 			seg := ui.Segmented(modeIdx, "Markdown", a.TPeek("top.mode.auto"), a.TPeek("top.mode.simple"))
 			seg.Label("ModeSegmented").Style(
 				s.Padding(2),
@@ -1612,6 +1640,7 @@ func (a *AppState) bottomBarView() {
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			)
+			ui.Box().Style(s.Grow(1), s.Basis(0))
 		})
 
 		// Row 2: Action buttons
@@ -1621,12 +1650,8 @@ func (a *AppState) bottomBarView() {
 			s.Align(s.Center),
 			s.Wrap(true),
 		).Children(func() {
-			fluentOutlineBtn("TidyBtn", iconTidy20, func() string { return a.T("action.tidy") }, func() {
-				a.RunTextTransform("tidy")
-			}).Disabled(a.Busy)
-
-			fluentOutlineBtn("PolishBtn", iconEdit20, func() string { return a.T("action.expression") }, func() {
-				a.RunTextTransform("expression")
+			fluentOutlineBtn("OrganizeBtn", iconEdit20, func() string { return a.T("action.organize") }, func() {
+				a.RunTextTransform("organize")
 			}).Disabled(a.Busy)
 
 			ui.Spacer()
@@ -1646,9 +1671,9 @@ func (a *AppState) bottomBarView() {
 				return fmt.Sprintf("%d 字", n)
 			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 
-			fluentOutlineBtn("PromptLibrary", iconLibrary20, func() string { return a.T("top.promptLib") }, func() {
-				a.OpenPromptLibrary()
-			})
+			fluentOutlineBtn("TextCleanup", iconTidy20, func() string { return a.T("action.cleanup") }, func() {
+				a.StartTextCleanup()
+			}).Disabled(a.Busy)
 
 			ui.Show(a.Busy, func() {
 				fluentOutlineBtn("CancelRun", iconDismiss20, func() string { return a.T("action.cancel") }, func() {

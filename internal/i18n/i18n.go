@@ -58,6 +58,9 @@ var catalog = map[string][2]string{
 	"action.optimize":   {"优化提示词", "Optimize"},
 	"action.tidy":       {"整理碎碎念", "Tidy"},
 	"action.expression": {"优化表达", "Polish"},
+	"action.organize":   {"整理表达", "Organize"},
+	"action.cleanup":    {"文本清洗", "Clean Text"},
+	"action.cleaning":   {"正在清洗与解析文本…", "Cleaning & parsing…"},
 	"action.translate":  {"翻译", "Translate"},
 	"action.copy":       {"复制提示词", "Copy Prompt"},
 	"action.copied":     {"已复制", "Copied"},
@@ -81,6 +84,10 @@ var catalog = map[string][2]string{
 	"clarify.skip":           {"跳过，直接优化", "Skip & Optimize"},
 	"clarify.close":          {"取消", "Cancel"},
 	"clarify.unansweredHint": {"未作答的问题会忽略", "Unanswered items are ignored"},
+	"cleanup.empty":          {"请先在原文输入内容，或添加语料 / CSV 等文本文件后再清洗", "Enter text, add corpus, or attach a CSV/text file first"},
+	"cleanup.clarifyTitle":   {"选择文本清洗方式", "Choose Text Cleanup Options"},
+	"cleanup.skip":           {"按默认清洗（忠实原文）", "Clean with Defaults"},
+	"cleanup.fileTruncated":  {"文件 {name} 较大，仅读取前 200 KB 用于清洗预览", "File {name} is large; only the first 200 KB was read"},
 
 	// Prompt Library & Context Bar
 	"plib.title":         {"我的 Prompt 库", "My Prompt Library"},

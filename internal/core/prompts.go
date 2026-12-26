@@ -213,6 +213,8 @@ var BuiltinTemplates = map[string]string{
 	"title":      TemplateTitle,
 	"translate":  TemplateTranslate,
 	"expression": TemplateExpression,
+	"organize":   TemplateOrganize,
+	"cleanup":    BuiltinCleanupPrompt,
 }
 
 // BuiltinVersions tracks schema upgrades matching Electron Preface 0.4.0.
@@ -225,6 +227,8 @@ var BuiltinVersions = map[string]int{
 	"title":         1,
 	"translate":     1,
 	"expression":    2,
+	"organize":      1,
+	"cleanup":       1,
 	"clear-direct":  1,
 	"rigorous":      1,
 	"concise":       1,

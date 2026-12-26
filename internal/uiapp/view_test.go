@@ -323,6 +323,76 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	if blocked := app.AddFiles([]string{folderPath2}); len(blocked) != 0 {
 		t.Fatalf("expected folder rejected in Web Chat mode, got %+v", blocked)
 	}
+
+	// 20. Verify BottomBar reorganization: 整理表达 (merged), Prompt 库, 文本清洗
+	if !tt.HasText("整理表达") || tt.HasText("整理碎碎念") || tt.HasText("优化表达") {
+		t.Fatalf("expected merged 整理表达 button only, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Prompt 库") || !tt.HasText("文本清洗") {
+		t.Fatalf("expected Prompt 库 and 文本清洗 buttons, texts=%v", tt.Texts())
+	}
+}
+
+func TestTextCleanupClarifyFlowWithMockLLM(t *testing.T) {
+	round := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		round++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if round == 1 {
+			fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"【意图】含杂乱换行的 CSV 表格\n【提问】\n1. 希望转换成什么格式？|JSON|Markdown|CSV|纯文本"}}]}`)
+			fmt.Fprintln(w, `data: [DONE]`)
+			return
+		}
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"【结果】\n[{\"name\":\"Alice\",\"role\":\"PM\"}]"}}]}`)
+		fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	csvFile := filepath.Join(dir, "messy.csv")
+	_ = os.WriteFile(csvFile, []byte("name,role,note\nAlice,PM,hello\nBob,Dev,world\n"), 0o600)
+
+	st := store.New(dir, store.NewMemorySecretStore())
+	prof := store.DefaultProfile("p1", "Mock")
+	prof.BaseURL = srv.URL + "/v1"
+	prof.Model = "mock-chat"
+	_, _ = st.SaveProfile(prof)
+	_ = st.Secrets().Set("p1", "sk-mock")
+
+	app := NewAppState(st, &fakeHost{})
+	app.LLM = &llm.Client{HTTP: srv.Client()}
+	tt := ui.NewTester(app.RootView, 900, 720)
+	app.PostFn = func(fn func()) { fn() }
+
+	app.AddFiles([]string{csvFile})
+	app.StartTextCleanup()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !app.ClarifyOpen.Peek() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !app.ClarifyOpen.Peek() || app.ClarifyMode.Peek() != "cleanup" {
+		t.Fatalf("expected fullscreen clarify overlay in cleanup mode, notice=%q", app.NoticeText.Peek())
+	}
+	tt.Frame()
+	if !tt.HasText("选择文本清洗方式") || !tt.HasText("JSON") || !tt.HasText("Markdown") {
+		t.Fatalf("expected cleanup clarify title and format options, texts=%v", tt.Texts())
+	}
+
+	app.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{
+		"1": {State: core.AnswerChosen, Value: "JSON"},
+	})
+	app.SubmitCleanupClarify(false)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && app.Busy.Peek() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+	if app.ActiveTab.Peek() != 1 || !strings.Contains(app.ResultText.Peek(), "Alice") || app.ResultPreview.Peek() {
+		t.Fatalf("expected raw JSON result in Result tab, tab=%d preview=%v text=%q",
+			app.ActiveTab.Peek(), app.ResultPreview.Peek(), app.ResultText.Peek())
+	}
 }
 
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {

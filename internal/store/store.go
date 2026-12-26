@@ -512,6 +512,8 @@ func DefaultStyleItems() []StyleItem {
 		{"title", "语料标题"},
 		{"translate", "翻译"},
 		{"expression", "优化表达"},
+		{"organize", "整理表达"},
+		{"cleanup", "文本清洗"},
 	}
 
 	items := make([]StyleItem, 0, len(blockOrder)+len(tplOrder)+len(core.BuiltinStyles)+1)

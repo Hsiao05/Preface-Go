@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -80,12 +81,14 @@ type AppState struct {
 	StreamingDone    *ui.Signal[bool]
 	UsageText        *ui.Signal[string]
 	ClarifyOpen        *ui.Signal[bool]
+	ClarifyMode        *ui.Signal[string] // "optimize" | "cleanup"
 	ClarifyIntent      *ui.Signal[string]
 	ClarifyQuestions   *ui.Signal[[]core.ClarifyQuestion]
 	ClarifyAnswers     *ui.Signal[map[string]core.ClarifyAnswer]
 	ClarifyCorrect     *ui.Signal[string]
 	ClarifyCorrectOpen *ui.Signal[bool]
 	Session          *core.OptimizationState
+	CleanupSession   *core.OptimizationState
 	ActivePromptSnap *core.PromptSelection
 	FallbackStreak   int
 
@@ -310,6 +313,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		StreamingDone:    ui.NewSignal(true),
 		UsageText:        ui.NewSignal(""),
 		ClarifyOpen:        ui.NewSignal(false),
+		ClarifyMode:        ui.NewSignal("optimize"),
 		ClarifyIntent:      ui.NewSignal(""),
 		ClarifyQuestions:   ui.NewSignalFunc([]core.ClarifyQuestion(nil), nil),
 		ClarifyAnswers:     ui.NewSignalFunc(map[string]core.ClarifyAnswer{}, nil),
@@ -948,10 +952,12 @@ func (a *AppState) loadDraftIntoSignals(d core.Draft) {
 	a.Session = d.Optimization
 	a.FallbackStreak = d.FallbackStreak
 	a.ClarifyOpen.Set(false)
+	a.ClarifyMode.Set("optimize")
 	a.ClarifyQuestions.Set(nil)
 	a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
 	a.ClarifyCorrect.Set("")
 	a.ClarifyCorrectOpen.Set(false)
+	a.CleanupSession = nil
 	a.UsageText.Set("")
 	if d.Result != nil && d.Result.Text != "" {
 		a.ResultText.Set(d.Result.Text)
@@ -1228,6 +1234,7 @@ func (a *AppState) Optimize() {
 				a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
 				a.ClarifyCorrect.Set("")
 				a.ClarifyCorrectOpen.Set(false)
+				a.ClarifyMode.Set("optimize")
 				a.ClarifyOpen.Set(true)
 				a.Busy.Set(false)
 				a.StreamingDone.Set(true)
@@ -1486,6 +1493,8 @@ func (a *AppState) runTransformOn(target, action, source string) {
 		msgs = core.BuildTidyMessages(source, ov, a.StyleID.Peek(), cfg.TidyUseStyleSamples)
 	case "expression":
 		msgs = core.BuildExpressionMessages(source, ov)
+	case "organize":
+		msgs = core.BuildOrganizeMessages(source, ov, a.StyleID.Peek(), cfg.TidyUseStyleSamples)
 	case "translate":
 		msgs = core.BuildTranslateMessages(source, cfg.TranslationTarget, ov)
 	default:
@@ -1559,6 +1568,318 @@ func (a *AppState) ApplyTransformedTextTo(target, text string) {
 	a.ActiveTab.Set(0)
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
+}
+
+func readTextPreview(path string, maxBytes int64) (string, bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return "", false, err
+	}
+	truncated := int64(len(data)) > maxBytes
+	if truncated {
+		data = data[:maxBytes]
+		for len(data) > 0 && !utf8.Valid(data) {
+			data = data[:len(data)-1]
+		}
+	}
+	return string(data), truncated, nil
+}
+
+func isCleanupTextExt(ext string) bool {
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "csv", "tsv", "txt", "md", "markdown", "json", "log":
+		return true
+	default:
+		return false
+	}
+}
+
+func shouldPreviewCleanupResult(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return true
+	}
+	if strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[") {
+		return false
+	}
+	return true
+}
+
+// StartTextCleanup runs smart faithful cleanup & structure parsing (webpages, AI chats, social threads, CSV/tables).
+// When the format/condensation choice is ambiguous (e.g. messy CSV or social comments), it opens the fullscreen
+// ClarifyOverlay in "cleanup" mode and streams the final cleaned output into the Result tab.
+func (a *AppState) StartTextCleanup() {
+	srcText := strings.TrimSpace(a.IntentText.Peek())
+	corpora := append([]core.CorpusResource(nil), a.Corpora.Peek()...)
+	files := append([]core.FileResource(nil), a.Files.Peek()...)
+
+	var fileName, fileExt string
+	fileTruncated := false
+	isTabular := core.DetectTabularHint("", srcText)
+
+	// Read attached CSV/TSV files (or fallback text files when IntentText & Corpora are empty) safely up to 200 KB.
+	for _, f := range files {
+		if f.IsDir || !isCleanupTextExt(f.Ext) {
+			continue
+		}
+		ext := strings.ToLower(strings.TrimPrefix(f.Ext, "."))
+		isTableExt := ext == "csv" || ext == "tsv"
+		if !isTableExt && (srcText != "" || len(corpora) > 0) {
+			continue
+		}
+		content, trunc, err := readTextPreview(f.Path, 200*1024)
+		if err != nil {
+			continue
+		}
+		fileName = f.Name
+		fileExt = ext
+		fileTruncated = trunc
+		if isTableExt {
+			isTabular = true
+		}
+		if srcText == "" {
+			srcText = content
+		} else {
+			corpora = append(corpora, core.CorpusResource{
+				ID:      f.ID,
+				Title:   f.Name,
+				Content: content,
+				Chars:   utf8.RuneCountInString(content),
+			})
+		}
+		if trunc {
+			a.SetNotice("info", a.TPeek("cleanup.fileTruncated", "name", f.Name))
+		}
+		break
+	}
+
+	if srcText == "" && len(corpora) == 0 {
+		a.SetNotice("warn", a.TPeek("cleanup.empty"))
+		return
+	}
+
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	cfg := a.Settings.Peek()
+	ov := a.Store.BuildPromptOverrides()
+
+	combined := srcText
+	for _, c := range corpora {
+		combined += "\n" + c.Content
+	}
+	if !isTabular {
+		isTabular = core.DetectTabularHint(fileExt, combined)
+	}
+	isSocial := core.DetectSocialThreadHint(combined)
+
+	sysPrompt := core.BuildCleanupSystemPrompt(ov, cfg.MaxQuestions)
+	userMsg := core.BuildCleanupUserMessage(core.CleanupInputParams{
+		SourceText:    srcText,
+		Corpora:       corpora,
+		FileName:      fileName,
+		FileExt:       fileExt,
+		FileTruncated: fileTruncated,
+		IsTabular:     isTabular,
+		IsSocial:      isSocial,
+		MaxQuestions:  cfg.MaxQuestions,
+	})
+	msgs := []core.ChatTurn{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userMsg},
+	}
+
+	ctx, epoch := a.startRunContext()
+	if !fileTruncated {
+		a.ClearNotice()
+	}
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("action.cleaning"))
+	a.StreamingDone.Set(false)
+	a.ClarifyOpen.Set(false)
+
+	go func() {
+		var acc strings.Builder
+		res, err := a.LLM.RunChat(ctx, llm.RunOptions{
+			Profile:  prof,
+			APIKey:   apiKey,
+			Messages: msgs,
+			Stream:   true,
+			OnDelta: func(delta string) {
+				acc.WriteString(delta)
+				full := acc.String()
+				if core.DetectStreamPhase(full) == "result" {
+					body := core.ExtractStreamResult(full)
+					a.post(func() {
+						if !a.isSameEpoch(epoch) {
+							return
+						}
+						a.BusyStatus.Set(a.TPeek("action.streaming"))
+						a.ActiveTab.Set(1)
+						a.ResultPreview.Set(shouldPreviewCleanupResult(body))
+						a.ResultText.Set(body)
+					})
+				}
+			},
+		})
+		if err != nil {
+			a.post(func() {
+				if !a.isSameEpoch(epoch) {
+					return
+				}
+				a.Busy.Set(false)
+				a.StreamingDone.Set(true)
+				if !errors.Is(err, context.Canceled) {
+					a.SetNotice("error", err.Error())
+				}
+			})
+			return
+		}
+
+		parsed := core.ParseReply(res.Text)
+		session := &core.OptimizationState{
+			Messages: []core.ChatTurn{
+				{Role: "user", Content: userMsg},
+				{Role: "assistant", Content: res.Text},
+			},
+			Intent:    parsed.Intent,
+			Questions: parsed.Questions,
+			Answers:   map[string]core.ClarifyAnswer{},
+		}
+
+		if len(parsed.Questions) > 0 && !parsed.HasResult {
+			a.post(func() {
+				if !a.isSameEpoch(epoch) {
+					return
+				}
+				a.CleanupSession = session
+				a.ClarifyMode.Set("cleanup")
+				a.ClarifyIntent.Set(parsed.Intent)
+				a.ClarifyQuestions.Set(parsed.Questions)
+				a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
+				a.ClarifyCorrect.Set("")
+				a.ClarifyCorrectOpen.Set(false)
+				a.ClarifyOpen.Set(true)
+				a.Busy.Set(false)
+				a.StreamingDone.Set(true)
+			})
+			return
+		}
+
+		finalOut := res.Text
+		if parsed.HasResult {
+			finalOut = parsed.Result
+		}
+		finalOut = strings.TrimSpace(finalOut)
+		a.post(func() {
+			if !a.isSameEpoch(epoch) {
+				return
+			}
+			a.CleanupSession = session
+			a.ResultPreview.Set(shouldPreviewCleanupResult(finalOut))
+			a.ResultText.Set(finalOut)
+			a.ResultStale.Set(false)
+			a.ResultEdited = false
+			a.ActiveTab.Set(1)
+			a.Busy.Set(false)
+			a.StreamingDone.Set(true)
+			a.PersistDraft()
+		})
+	}()
+}
+
+// SubmitCleanupClarify continues the text cleanup session with user format & condensation answers.
+func (a *AppState) SubmitCleanupClarify(skip bool) {
+	if a.CleanupSession == nil {
+		a.ClarifyOpen.Set(false)
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	cfg := a.Settings.Peek()
+	ov := a.Store.BuildPromptOverrides()
+	sysPrompt := core.BuildCleanupSystemPrompt(ov, cfg.MaxQuestions)
+
+	answers := a.ClarifyAnswers.Peek()
+	if skip {
+		answers = map[string]core.ClarifyAnswer{}
+	}
+	followMsg := core.BuildCleanupClarifyMessage(a.ClarifyQuestions.Peek(), answers, a.ClarifyCorrect.Peek())
+	msgs := make([]core.ChatTurn, 0, len(a.CleanupSession.Messages)+2)
+	msgs = append(msgs, core.ChatTurn{Role: "system", Content: sysPrompt})
+	msgs = append(msgs, a.CleanupSession.Messages...)
+	msgs = append(msgs, core.ChatTurn{Role: "user", Content: followMsg})
+
+	ctx, epoch := a.startRunContext()
+	a.ClarifyOpen.Set(false)
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("action.cleaning"))
+	a.StreamingDone.Set(false)
+
+	go func() {
+		var acc strings.Builder
+		res, err := a.LLM.RunChat(ctx, llm.RunOptions{
+			Profile:  prof,
+			APIKey:   apiKey,
+			Messages: msgs,
+			Stream:   true,
+			OnDelta: func(delta string) {
+				acc.WriteString(delta)
+				if body := core.ExtractStreamResult(acc.String()); body != "" {
+					a.post(func() {
+						if a.isSameEpoch(epoch) {
+							a.ActiveTab.Set(1)
+							a.ResultPreview.Set(shouldPreviewCleanupResult(body))
+							a.ResultText.Set(body)
+						}
+					})
+				}
+			},
+		})
+		if err != nil {
+			a.post(func() {
+				if a.isSameEpoch(epoch) {
+					a.Busy.Set(false)
+					a.StreamingDone.Set(true)
+					if !errors.Is(err, context.Canceled) {
+						a.SetNotice("error", err.Error())
+					}
+				}
+			})
+			return
+		}
+		parsed := core.ParseReply(res.Text)
+		finalOut := res.Text
+		if parsed.HasResult {
+			finalOut = parsed.Result
+		}
+		finalOut = strings.TrimSpace(finalOut)
+		a.post(func() {
+			if !a.isSameEpoch(epoch) {
+				return
+			}
+			a.CleanupSession.Messages = append(a.CleanupSession.Messages,
+				core.ChatTurn{Role: "user", Content: followMsg},
+				core.ChatTurn{Role: "assistant", Content: res.Text},
+			)
+			a.ResultPreview.Set(shouldPreviewCleanupResult(finalOut))
+			a.ResultText.Set(finalOut)
+			a.ResultStale.Set(false)
+			a.ResultEdited = false
+			a.ActiveTab.Set(1)
+			a.Busy.Set(false)
+			a.StreamingDone.Set(true)
+			a.PersistDraft()
+		})
+	}()
 }
 
 // ---------- AI Title Helpers ----------
