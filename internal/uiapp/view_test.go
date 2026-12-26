@@ -491,6 +491,76 @@ func TestActiveTabTargetsForOrganizeAndCleanup(t *testing.T) {
 	}
 }
 
+func TestDropCaretPositionAndOverlays(t *testing.T) {
+	// 1. Verify ComputeDropCaret maps vertical rows and horizontal character positions cleanly
+	text := "第一行中文\n第二行测试文本"
+	cx, cy, off := ComputeDropCaret(text, ui.TextLines{}, 12+14*2.1, 10+22*1.2, 14, 22)
+	if off < len([]rune("第一行中文\n")) || off > len([]rune(text)) {
+		t.Fatalf("expected drop offset on line 2, got off=%d cx=%.1f cy=%.1f", off, cx, cy)
+	}
+
+	// 2. Verify DropInsertMode setting toggle ("pointer" vs "caret") & reset-to-default
+	dir := t.TempDir()
+	st := store.New(dir, store.NewMemorySecretStore())
+	app := NewAppState(st, &fakeHost{})
+	tt := ui.NewTester(app.RootView, 900, 720)
+
+	if app.DropInsertModeSig.Peek() != "pointer" {
+		t.Fatalf("expected default dropInsertMode=pointer, got %q", app.DropInsertModeSig.Peek())
+	}
+
+	// Pointer mode inserts at explicit runeOff
+	app.IntentText.Set("前后")
+	app.InsertRefAtDrop("intent", "F1", 1)
+	if app.IntentText.Peek() != "前@F1 后" {
+		t.Fatalf("expected pointer insert at index 1, got %q", app.IntentText.Peek())
+	}
+
+	// Caret mode ignores explicit runeOff and uses current TextSelection
+	app.DropInsertModeSig.Set("caret")
+	app.ApplyGeneralSettings()
+	if st.LoadSettings().DropInsertMode != "caret" {
+		t.Fatalf("expected caret mode persisted")
+	}
+	app.IntentText.Set("甲乙")
+	app.IntentRef.SetTextSelection(2, 2)
+	app.InsertRefAtDrop("intent", "F2", 0)
+	if app.IntentText.Peek() != "甲乙@F2 " {
+		t.Fatalf("expected caret mode to insert at selection end, got %q", app.IntentText.Peek())
+	}
+
+	// Reset restores pointer mode
+	app.ResetSettingField("dropInsertMode")
+	if app.DropInsertModeSig.Peek() != "pointer" {
+		t.Fatalf("expected reset to pointer mode, got %q", app.DropInsertModeSig.Peek())
+	}
+
+	// 3. Verify window-level file drag overlay & editor spotlight overlay render without panic
+	app.WindowFileDragOn.Set(true)
+	tt.Frame()
+	if !tt.HasText("松开添加到文件列表") {
+		t.Fatalf("expected window file drop overlay hint, texts=%v", tt.Texts())
+	}
+
+	app.UpdateEditorDropPoint("intent", "file", "", ui.Point{X: 120, Y: 220})
+	tt.Frame()
+	if !tt.HasText("松开添加到文本中作为 @引用") {
+		t.Fatalf("expected editor file drop spotlight hint, texts=%v", tt.Texts())
+	}
+	if tt.HasText("松开添加到文件列表") {
+		t.Fatalf("expected window overlay hidden while hovering editor")
+	}
+
+	app.UpdateEditorDropPoint("intent", "ref", "F1", ui.Point{X: 120, Y: 220})
+	tt.Frame()
+	if !tt.HasText("松开在此处插入 @F1") {
+		t.Fatalf("expected internal ref drop hint, texts=%v", tt.Texts())
+	}
+	app.WindowFileDragOn.Set(false)
+	app.clearEditorDrag()
+	tt.Frame()
+}
+
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {
 	round := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -591,6 +591,7 @@ func (a *AppState) settingsGeneralTab() {
 		return p != def.TranslationTarget
 	})
 	corpusModified := ui.NewMemo(func() bool { return a.CorpusInfoChoice.Get() != def.CorpusInfo })
+	dropModeModified := ui.NewMemo(func() bool { return a.DropInsertModeSig.Get() != def.DropInsertMode })
 	maxQModified := ui.NewMemo(func() bool { return strings.TrimSpace(a.MaxQuestionsStr.Get()) != fmt.Sprintf("%d", def.MaxQuestions) })
 	autoLaunchMod := ui.NewMemo(func() bool { return a.AutoLaunchSig.Get() != def.AutoLaunch })
 	alwaysTopMod := ui.NewMemo(func() bool { return a.AlwaysOnTop.Get() != def.AlwaysOnTop })
@@ -760,6 +761,15 @@ func (a *AppState) settingsGeneralTab() {
 						Style(s.Grow(1))
 				})
 			})
+		})
+
+		// Drop Insert Position (follow mouse drop point vs current blinking cursor)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.dropInsertMode") }).Style(s.Width(170), s.FontSize(13))
+			ui.SelectNamed(a.DropInsertModeSig, []string{"pointer", "caret"}, func(v string) string {
+				return a.T("settings.dropInsert." + v)
+			}).Label("DropInsertModeSelect")
+			a.resetDefaultBtn("ResetDropInsertMode", dropModeModified, func() { a.ResetSettingField("dropInsertMode") })
 		})
 
 		// Corpus Info

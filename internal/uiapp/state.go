@@ -92,16 +92,28 @@ type AppState struct {
 	ActivePromptSnap *core.PromptSelection
 	FallbackStreak   int
 
-	// Autocomplete (@ref) & Caret Tracking
-	IntentRef    *ui.TextAreaElement
-	IntentLines  ui.Reader[ui.TextLines]
-	AtOpen       *ui.Signal[bool]
-	AtQuery      *ui.Signal[string]
-	AtStartRune  int
-	AtSelected   *ui.Signal[int]
-	AtPopupX     *ui.Signal[float32]
-	AtPopupY     *ui.Signal[float32]
-	EditorDragOn *ui.Signal[bool]
+	// Autocomplete (@ref), Caret Tracking & Drag-Drop Indicators
+	IntentRef         *ui.TextAreaElement
+	IntentLines       ui.Reader[ui.TextLines]
+	ResultRef         *ui.TextAreaElement
+	ResultLines       ui.Reader[ui.TextLines]
+	AtOpen            *ui.Signal[bool]
+	AtQuery           *ui.Signal[string]
+	AtStartRune       int
+	AtSelected        *ui.Signal[int]
+	AtPopupX          *ui.Signal[float32]
+	AtPopupY          *ui.Signal[float32]
+	EditorDragOn      *ui.Signal[bool]
+	WindowFileDragOn  *ui.Signal[bool]
+	EditorDragKind    *ui.Signal[string] // "" | "file" | "ref"
+	EditorDragRefID   *ui.Signal[string]
+	EditorDragTarget  *ui.Signal[string] // "intent" | "result"
+	EditorDragMouseX  *ui.Signal[float32]
+	EditorDragMouseY  *ui.Signal[float32]
+	EditorDropCaretX  *ui.Signal[float32]
+	EditorDropCaretY  *ui.Signal[float32]
+	EditorDropCaretH  *ui.Signal[float32]
+	EditorDropRuneOff *ui.Signal[int]
 
 	// Transient Status
 	Busy         *ui.Signal[bool]
@@ -196,6 +208,7 @@ type AppState struct {
 	CorpusInfoChoice  *ui.Signal[string]
 	MaxQuestionsStr   *ui.Signal[string]
 	RetentionSig      *ui.Signal[string]
+	DropInsertModeSig *ui.Signal[string]
 
 	mu           sync.Mutex
 	cancelRun    context.CancelFunc
@@ -324,9 +337,19 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		AtOpen:           ui.NewSignal(false),
 		AtQuery:          ui.NewSignal(""),
 		AtSelected:       ui.NewSignal(0),
-		AtPopupX:         ui.NewSignal(float32(14)),
-		AtPopupY:         ui.NewSignal(float32(36)),
-		EditorDragOn:     ui.NewSignal(false),
+		AtPopupX:          ui.NewSignal(float32(14)),
+		AtPopupY:          ui.NewSignal(float32(36)),
+		EditorDragOn:      ui.NewSignal(false),
+		WindowFileDragOn:  ui.NewSignal(false),
+		EditorDragKind:    ui.NewSignal(""),
+		EditorDragRefID:   ui.NewSignal(""),
+		EditorDragTarget:  ui.NewSignal("intent"),
+		EditorDragMouseX:  ui.NewSignal(float32(0)),
+		EditorDragMouseY:  ui.NewSignal(float32(0)),
+		EditorDropCaretX:  ui.NewSignal(float32(12)),
+		EditorDropCaretY:  ui.NewSignal(float32(10)),
+		EditorDropCaretH:  ui.NewSignal(float32(22)),
+		EditorDropRuneOff: ui.NewSignal(-1),
 		Busy:             ui.NewSignal(false),
 		BusyStatus:       ui.NewSignal(""),
 		Recording:        ui.NewSignal(false),
@@ -407,6 +430,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		CorpusInfoChoice:  ui.NewSignal(cfg.CorpusInfo),
 		MaxQuestionsStr:   ui.NewSignal(fmt.Sprintf("%d", cfg.MaxQuestions)),
 		RetentionSig:      ui.NewSignal(fmt.Sprintf("%d", cfg.SnapshotRetentionMinutes)),
+		DropInsertModeSig: ui.NewSignal(cfg.DropInsertMode),
 	}
 
 	if draft.Optimization != nil {
@@ -649,6 +673,12 @@ func (a *AppState) AddFiles(paths []string) []core.FileResource {
 
 // AddFilesAndInsertRefs adds dropped files and inserts @F1 @F2 at the current caret.
 func (a *AppState) AddFilesAndInsertRefs(paths []string) {
+	a.AddFilesAndInsertRefsAt("intent", paths, -1)
+}
+
+// AddFilesAndInsertRefsAt adds dropped files and inserts @F1 @F2 into target ("intent" | "result")
+// at runeOff (when DropInsertMode == "pointer" && runeOff >= 0) or at the current caret.
+func (a *AppState) AddFilesAndInsertRefsAt(target string, paths []string, runeOff int) {
 	added := a.AddFiles(paths)
 	if len(added) == 0 {
 		return
@@ -659,20 +689,288 @@ func (a *AppState) AddFilesAndInsertRefs(paths []string) {
 		sb.WriteString(f.ID)
 		sb.WriteByte(' ')
 	}
-	refs := sb.String()
+	a.insertTokenAt(target, sb.String(), runeOff)
+}
+
+// InsertRefAtCaret inserts @F1 or @C1 into IntentText (replacing active @query if open).
+func (a *AppState) InsertRefAtCaret(id string) {
+	token := "@" + id + " "
 	if a.IntentRef != nil {
 		start, end := a.IntentRef.TextSelection()
-		a.IntentRef.ReplaceText(start, end, refs)
+		if a.AtOpen.Peek() && a.AtStartRune >= 0 && a.AtStartRune <= start {
+			a.IntentRef.ReplaceText(a.AtStartRune, end, token)
+		} else {
+			a.IntentRef.ReplaceText(start, end, token)
+		}
+		a.AtOpen.Set(false)
 		a.IntentRef.Focus()
 	} else {
 		cur := a.IntentText.Peek()
 		if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
 			cur += " "
 		}
-		a.IntentText.Set(cur + refs)
+		a.IntentText.Set(cur + token)
+		a.AtOpen.Set(false)
 	}
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
+}
+
+// InsertRefAtDrop inserts @F1 or @C1 into target ("intent" | "result") respecting DropInsertMode.
+func (a *AppState) InsertRefAtDrop(target, id string, runeOff int) {
+	a.insertTokenAt(target, "@"+id+" ", runeOff)
+}
+
+func (a *AppState) insertTokenAt(target, token string, runeOff int) {
+	usePointer := a.DropInsertModeSig.Peek() != "caret" && runeOff >= 0
+	var ta *ui.TextAreaElement
+	var sig *ui.Signal[string]
+	if target == "result" {
+		ta = a.ResultRef
+		sig = a.ResultText
+	} else {
+		ta = a.IntentRef
+		sig = a.IntentText
+	}
+
+	cur := sig.Peek()
+	totalRunes := utf8.RuneCountInString(cur)
+	if usePointer {
+		if runeOff > totalRunes {
+			runeOff = totalRunes
+		}
+		if ta != nil {
+			ta.ReplaceText(runeOff, runeOff, token)
+			ta.Focus()
+		} else {
+			runes := []rune(cur)
+			next := string(runes[:runeOff]) + token + string(runes[runeOff:])
+			sig.Set(next)
+		}
+	} else if ta != nil {
+		start, end := ta.TextSelection()
+		ta.ReplaceText(start, end, token)
+		ta.Focus()
+	} else {
+		if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+			cur += " "
+		}
+		sig.Set(cur + token)
+	}
+
+	if target == "result" {
+		a.ResultEdited = true
+	} else {
+		a.AtOpen.Set(false)
+		a.MarkResultStaleIfNeeded()
+	}
+	a.PersistDraft()
+}
+
+// clearEditorDrag resets transient editor drag overlay state.
+func (a *AppState) clearEditorDrag() {
+	if a.EditorDragOn.Peek() {
+		a.EditorDragOn.Set(false)
+	}
+	if a.EditorDragKind.Peek() != "" {
+		a.EditorDragKind.Set("")
+	}
+	if a.EditorDragRefID.Peek() != "" {
+		a.EditorDragRefID.Set("")
+	}
+	a.EditorDropRuneOff.Set(-1)
+}
+
+// UpdateEditorDropPoint maps a window-space pointer coordinate during drag over an editor
+// to local coordinates, snapped insertion caret coordinates, and exact rune offset.
+func (a *AppState) UpdateEditorDropPoint(target, kind, refID string, winPt ui.Point) {
+	var ta *ui.TextAreaElement
+	var linesReader ui.Reader[ui.TextLines]
+	var text string
+	if target == "result" {
+		ta = a.ResultRef
+		linesReader = a.ResultLines
+		text = a.ResultText.Peek()
+	} else {
+		ta = a.IntentRef
+		linesReader = a.IntentLines
+		text = a.IntentText.Peek()
+	}
+
+	localX, localY := float32(20), float32(20)
+	if ta != nil {
+		b := ta.Bounds()
+		if b.W > 0 {
+			localX = winPt.X - b.X
+			localY = winPt.Y - b.Y
+		}
+	}
+
+	fontSize := float32(a.FontSizeSig.Peek()) + 0.5
+	if fontSize < 11 {
+		fontSize = 14
+	}
+	lineH := fontSize * 1.58
+
+	var l ui.TextLines
+	if linesReader != nil {
+		l = linesReader.Get()
+	}
+	caretX, caretY, runeOff := ComputeDropCaret(text, l, localX, localY, fontSize, lineH)
+
+	a.EditorDragTarget.Set(target)
+	a.EditorDragKind.Set(kind)
+	a.EditorDragRefID.Set(refID)
+	a.EditorDragOn.Set(true)
+	a.EditorDragMouseX.Set(localX)
+	a.EditorDragMouseY.Set(localY)
+	a.EditorDropCaretX.Set(caretX)
+	a.EditorDropCaretY.Set(caretY)
+	a.EditorDropCaretH.Set(lineH)
+	a.EditorDropRuneOff.Set(runeOff)
+
+	if a.DropInsertModeSig.Peek() != "caret" && ta != nil && runeOff >= 0 {
+		ta.SetTextSelection(runeOff, runeOff)
+	}
+}
+
+// ComputeDropCaret resolves a local (x, y) inside a TextArea into the snapped caret (cx, cy) and rune offset.
+func ComputeDropCaret(text string, l ui.TextLines, localX, localY, fontSize, lineH float32) (caretX, caretY float32, runeOff int) {
+	originX := l.Origin.X
+	originY := l.Origin.Y
+	if originX <= 0 {
+		originX = 12
+	}
+	if originY <= 0 {
+		originY = 10
+	}
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return originX, originY, 0
+	}
+
+	// Build paragraph rune spans [start, end)
+	type paraSpan struct{ start, end int }
+	var paras []paraSpan
+	pStart := 0
+	for i, r := range runes {
+		if r == '\n' {
+			paras = append(paras, paraSpan{pStart, i})
+			pStart = i + 1
+		}
+	}
+	paras = append(paras, paraSpan{pStart, len(runes)})
+
+	contentY := localY - originY + l.ScrollY
+	if contentY < 0 {
+		contentY = 0
+	}
+
+	paraIdx := 0
+	if l.Count() > 0 {
+		paraIdx = l.At(contentY)
+		if paraIdx < 0 {
+			paraIdx = 0
+		}
+		if paraIdx >= len(paras) {
+			paraIdx = len(paras) - 1
+		}
+	} else {
+		paraIdx = int(contentY / lineH)
+		if paraIdx < 0 {
+			paraIdx = 0
+		}
+		if paraIdx >= len(paras) {
+			paraIdx = len(paras) - 1
+		}
+	}
+
+	ps := paras[paraIdx]
+	paraLen := ps.end - ps.start
+
+	// Determine wrapped visual row inside paragraph
+	rows := []int{0}
+	var paraTop float32
+	if l.Count() > 0 && paraIdx < l.Count() {
+		paraTop = l.Top(paraIdx)
+		if r := l.Rows(paraIdx); len(r) > 0 {
+			rows = r
+		}
+	} else {
+		paraTop = float32(paraIdx) * lineH
+	}
+
+	rowH := lineH
+	if l.Count() > 0 && paraIdx < l.Count() {
+		nextTop := l.Top(paraIdx + 1)
+		if nextTop > paraTop && len(rows) > 0 {
+			rowH = (nextTop - paraTop) / float32(len(rows))
+		}
+	}
+
+	relParaY := contentY - paraTop
+	rowIdx := 0
+	if relParaY > 0 && rowH > 0 {
+		rowIdx = int(relParaY / rowH)
+	}
+	if rowIdx < 0 {
+		rowIdx = 0
+	}
+	if rowIdx >= len(rows) {
+		rowIdx = len(rows) - 1
+	}
+
+	rowStart := rows[rowIdx]
+	rowEnd := paraLen
+	if rowIdx+1 < len(rows) {
+		rowEnd = rows[rowIdx+1]
+	}
+	if rowStart > paraLen {
+		rowStart = paraLen
+	}
+	if rowEnd > paraLen {
+		rowEnd = paraLen
+	}
+
+	// Horizontal character walk within this visual row
+	relX := localX - originX
+	if relX < 0 {
+		relX = 0
+	}
+	var accX float32
+	chosen := rowStart
+	for i := rowStart; i < rowEnd; i++ {
+		r := runes[ps.start+i]
+		w := approxRuneWidth(r, fontSize)
+		if relX < accX+w*0.5 {
+			chosen = i
+			break
+		}
+		accX += w
+		chosen = i + 1
+	}
+
+	caretX = originX + accX
+	caretY = originY + paraTop - l.ScrollY + float32(rowIdx)*rowH
+	runeOff = ps.start + chosen
+	return caretX, caretY, runeOff
+}
+
+func approxRuneWidth(r rune, fontSize float32) float32 {
+	switch {
+	case r == ' ':
+		return fontSize * 0.30
+	case r == '\t':
+		return fontSize * 1.40
+	case r > 0x7f:
+		return fontSize * 1.00
+	case (r >= 'A' && r <= 'Z') || r == 'm' || r == 'w' || r == '@':
+		return fontSize * 0.66
+	case r == 'i' || r == 'l' || r == 'I' || r == '.' || r == ',' || r == '!' || r == ':' || r == ';':
+		return fontSize * 0.28
+	default:
+		return fontSize * 0.54
+	}
 }
 
 func (a *AppState) PickAndAddFiles() {
@@ -843,30 +1141,6 @@ func (a *AppState) RemoveCorpus(id string) {
 		}
 	}
 	a.Corpora.Set(next)
-	a.MarkResultStaleIfNeeded()
-	a.PersistDraft()
-}
-
-// InsertRefAtCaret inserts @F1 or @C1 into IntentText (replacing active @query if open).
-func (a *AppState) InsertRefAtCaret(id string) {
-	token := "@" + id + " "
-	if a.IntentRef != nil {
-		start, end := a.IntentRef.TextSelection()
-		if a.AtOpen.Peek() && a.AtStartRune >= 0 && a.AtStartRune <= start {
-			a.IntentRef.ReplaceText(a.AtStartRune, end, token)
-		} else {
-			a.IntentRef.ReplaceText(start, end, token)
-		}
-		a.AtOpen.Set(false)
-		a.IntentRef.Focus()
-	} else {
-		cur := a.IntentText.Peek()
-		if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
-			cur += " "
-		}
-		a.IntentText.Set(cur + token)
-		a.AtOpen.Set(false)
-	}
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
 }
@@ -2567,6 +2841,8 @@ func (a *AppState) ResetSettingField(field string) {
 		a.AlwaysOnTop.Set(def.AlwaysOnTop)
 	case "showTokenUsage":
 		a.ShowTokenSig.Set(def.ShowTokenUsage)
+	case "dropInsertMode":
+		a.DropInsertModeSig.Set(def.DropInsertMode)
 	case "snapshotRetentionMinutes":
 		a.RetentionSig.Set(fmt.Sprintf("%d", def.SnapshotRetentionMinutes))
 		a.ApplyHistoryRetention(def.SnapshotRetentionMinutes)
@@ -2613,6 +2889,10 @@ func (a *AppState) ApplyGeneralSettings() {
 	cfg.AutoLaunch = a.AutoLaunchSig.Peek()
 	cfg.AlwaysOnTop = a.AlwaysOnTop.Peek()
 	cfg.ShowTokenUsage = a.ShowTokenSig.Peek()
+	cfg.DropInsertMode = a.DropInsertModeSig.Peek()
+	if cfg.DropInsertMode != "caret" {
+		cfg.DropInsertMode = "pointer"
+	}
 	cfg.CorpusInfo = a.CorpusInfoChoice.Peek()
 	var mq int
 	if _, err := fmt.Sscanf(a.MaxQuestionsStr.Peek(), "%d", &mq); err == nil && mq >= 0 && mq <= 5 {

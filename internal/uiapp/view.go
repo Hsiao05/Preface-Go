@@ -341,11 +341,11 @@ func (a *AppState) RootView() {
 	})
 
 	ui.Watch(func() string {
-		return fmt.Sprintf("%s|%s|%v|%v|%v|%s|%s|%.1f|%.1f|%s",
+		return fmt.Sprintf("%s|%s|%v|%v|%v|%s|%s|%.1f|%.1f|%s|%s",
 			a.UILang.Get(), a.ThemeChoice.Get(),
 			a.AutoLaunchSig.Get(), a.AlwaysOnTop.Get(), a.ShowTokenSig.Get(),
 			a.CorpusInfoChoice.Get(), a.FontFamilySig.Get(), a.ZoomSig.Get(), a.FontSizeSig.Get(),
-			a.TransPresetSig.Get())
+			a.TransPresetSig.Get(), a.DropInsertModeSig.Get())
 	}, func(_, prev string) {
 		if prev == "" || a.suppressSave {
 			return
@@ -415,7 +415,14 @@ func (a *AppState) RootView() {
 		s.Position(s.Relative),
 		s.Background(s.Palette.Background),
 		s.TextColor(s.Palette.Text),
-	).OnFileDrop(func(paths []string) {
+	).OnFileDragHover(func(over bool) {
+		a.WindowFileDragOn.Set(over)
+		if !over {
+			a.clearEditorDrag()
+		}
+	}).OnFileDrop(func(paths []string) {
+		a.WindowFileDragOn.Set(false)
+		a.clearEditorDrag()
 		a.AddFiles(paths)
 	}).Children(func() {
 		ui.Column().Style(
@@ -428,6 +435,9 @@ func (a *AppState) RootView() {
 			a.editorAreaView()
 			a.bottomBarView()
 		})
+
+		// Non-editor window file-drop overlay ("松开添加到文件列表")
+		a.windowDropOverlayView()
 
 		// Fullscreen Clarify overlay covering the entire window
 		a.clarifyPanelView()
@@ -845,19 +855,43 @@ func (a *AppState) editorAreaView() {
 }
 
 func (a *AppState) intentEditorView() {
-	// Outer wrapper supports OS file drop AND internal resource-chip drag drop directly into the editor!
+	// Outer wrapper supports OS file drop AND internal resource-chip drag drop with live spotlight & drop caret!
 	wrap := ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinHeight(180),
 		s.Position(s.Relative),
 	).OnFileDrop(func(paths []string) {
-		a.EditorDragOn.Set(false)
-		a.AddFilesAndInsertRefs(paths)
+		off := a.EditorDropRuneOff.Peek()
+		a.WindowFileDragOn.Set(false)
+		a.clearEditorDrag()
+		a.AddFilesAndInsertRefsAt("intent", paths, off)
 	}).OnFileDragOver(func(over bool) {
-		a.EditorDragOn.Set(over)
-	}).OnDrop(func(refID string, _ ui.Point) {
-		a.InsertRefAtCaret(refID)
+		if over {
+			a.EditorDragTarget.Set("intent")
+			a.EditorDragKind.Set("file")
+			a.EditorDragOn.Set(true)
+		} else if a.EditorDragTarget.Peek() == "intent" && a.EditorDragKind.Peek() == "file" {
+			a.clearEditorDrag()
+		}
+	}).OnFileDragMove(func(at ui.Point) {
+		a.UpdateEditorDropPoint("intent", "file", "", at)
+	}).OnDragOver(func(refID string, over bool) {
+		if over {
+			a.EditorDragTarget.Set("intent")
+			a.EditorDragKind.Set("ref")
+			a.EditorDragRefID.Set(refID)
+			a.EditorDragOn.Set(true)
+		} else if a.EditorDragTarget.Peek() == "intent" && a.EditorDragKind.Peek() == "ref" {
+			a.clearEditorDrag()
+		}
+	}).OnDragMove(func(refID string, at ui.Point) {
+		a.UpdateEditorDropPoint("intent", "ref", refID, at)
+	}).OnDrop(func(refID string, at ui.Point) {
+		a.UpdateEditorDropPoint("intent", "ref", refID, at)
+		off := a.EditorDropRuneOff.Peek()
+		a.clearEditorDrag()
+		a.InsertRefAtDrop("intent", refID, off)
 	})
 
 	wrap.Children(func() {
@@ -1029,6 +1063,9 @@ func (a *AppState) intentEditorView() {
 			})
 		})
 
+		// Spotlight-faded drag overlay + high-visibility drop caret indicator
+		a.editorDropOverlayView("intent")
+
 		// Floating bottom-right circular Mic button (matching Electron MicButton!)
 		ui.Box().Style(
 			s.Position(s.Absolute),
@@ -1160,13 +1197,48 @@ func (a *AppState) resultEditorView() {
 			return a.Busy.Get() || strings.TrimSpace(a.ResultText.Get()) == ""
 		})
 
-		ui.Box().Style(
+		resWrap := ui.Box().Style(
 			s.Width(s.Fill),
 			s.Grow(1),
 			s.MinHeight(160),
 			s.Position(s.Relative),
-		).Children(func() {
+		).OnFileDrop(func(paths []string) {
+			off := a.EditorDropRuneOff.Peek()
+			a.WindowFileDragOn.Set(false)
+			a.clearEditorDrag()
+			a.AddFilesAndInsertRefsAt("result", paths, off)
+		}).OnFileDragOver(func(over bool) {
+			if over {
+				a.EditorDragTarget.Set("result")
+				a.EditorDragKind.Set("file")
+				a.EditorDragOn.Set(true)
+			} else if a.EditorDragTarget.Peek() == "result" && a.EditorDragKind.Peek() == "file" {
+				a.clearEditorDrag()
+			}
+		}).OnFileDragMove(func(at ui.Point) {
+			a.UpdateEditorDropPoint("result", "file", "", at)
+		}).OnDragOver(func(refID string, over bool) {
+			if over {
+				a.EditorDragTarget.Set("result")
+				a.EditorDragKind.Set("ref")
+				a.EditorDragRefID.Set(refID)
+				a.EditorDragOn.Set(true)
+			} else if a.EditorDragTarget.Peek() == "result" && a.EditorDragKind.Peek() == "ref" {
+				a.clearEditorDrag()
+			}
+		}).OnDragMove(func(refID string, at ui.Point) {
+			a.UpdateEditorDropPoint("result", "ref", refID, at)
+		}).OnDrop(func(refID string, at ui.Point) {
+			a.UpdateEditorDropPoint("result", "ref", refID, at)
+			off := a.EditorDropRuneOff.Peek()
+			a.clearEditorDrag()
+			a.InsertRefAtDrop("result", refID, off)
+		})
+
+		resWrap.Children(func() {
 			ui.Show(showPreview, func() {
+				a.ResultRef = nil
+				a.ResultLines = nil
 				mdOpts := &markdown.Options{}
 				ui.ScrollView().Style(
 					s.Width(s.Fill),
@@ -1183,12 +1255,14 @@ func (a *AppState) resultEditorView() {
 					markdown.Stream(a.ResultText, a.StreamingDone, mdOpts)
 				})
 			}, func() {
-				ui.TextArea(a.ResultText).
+				rta := ui.TextArea(a.ResultText).
 					Placeholder(func() string { return a.T("result.placeholder") }).
 					TextRanges(func() []ui.TextRange {
 						return a.computeRefRanges(a.ResultText.Get())
-					}).
-					Label("ResultEditor").
+					})
+				a.ResultRef = rta
+				a.ResultLines = rta.TrackLines()
+				rta.Label("ResultEditor").
 					Style(
 						s.Width(s.Fill),
 						s.Height(s.Fill),
@@ -1204,6 +1278,9 @@ func (a *AppState) resultEditorView() {
 						s.BorderColor(s.Palette.Border),
 					)
 			})
+
+			// Spotlight-faded drag overlay + high-visibility drop caret indicator on Result tab too
+			a.editorDropOverlayView("result")
 
 			// Floating bottom-left Translate button on Result tab (matching Original tab)
 			ui.Box().Style(
@@ -1762,6 +1839,209 @@ func (a *AppState) styleUpDownSelect(styleIDs *ui.Memo[[]string]) {
 				ui.Text(func() string { return a.styleNameByID(optID) }).Style(s.FontSize(13), s.NoWrap(true))
 			})
 		}
+	})
+}
+
+// windowDropOverlayView renders a pass-through translucent overlay whenever OS files/folders
+// are dragged over non-editor areas of the window (TopBar / ResourceBar / BottomBar).
+func (a *AppState) windowDropOverlayView() {
+	showWinOverlay := ui.NewMemo(func() bool {
+		return a.WindowFileDragOn.Get() && a.EditorDragKind.Get() == ""
+	})
+	ui.Show(showWinOverlay, func() {
+		layer := ui.Box().Label("WindowDropOverlay").PassThrough(true).Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Right(0),
+			s.Bottom(0),
+			s.ZIndex(35),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Enter(s.Opacity(0)),
+			s.Exit(s.Opacity(0)),
+			animPopup,
+		)
+		layer.Draw(func(p *ui.Painter, r ui.Rect) {
+			dark := a.DarkMode.Get()
+			tok := TokensFor(dark)
+			veil := s.RGBA(240, 246, 255, 0.72)
+			if dark {
+				veil = s.RGBA(18, 24, 34, 0.72)
+			}
+			p.Fill(r, veil, 0)
+			inset := ui.Rect{X: r.X + 8, Y: r.Y + 8, W: max(0, r.W-16), H: max(0, r.H-16)}
+			p.StrokeDashed(inset, tok.Accent, 8, 2)
+		})
+		layer.Children(func() {
+			ui.Row().PassThrough(true).Style(
+				s.PaddingX(18),
+				s.PaddingY(12),
+				s.Gap(10),
+				s.Align(s.Center),
+				s.Radius(10),
+				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).PopupBg }),
+				s.BorderWidth(1.5),
+				s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.25)}),
+			).Children(func() {
+				ui.Icon(iconFolderOpen20).Style(s.Size(20, 20), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
+				ui.Text(func() string { return a.T("drag.windowAddFiles") }).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.NoWrap(true))
+			})
+		})
+	})
+}
+
+// editorDropOverlayView paints a GPU radial-gradient spotlight around the mouse pointer
+// (fading the translucent veil near the cursor so text stays crystal clear) together with
+// a prominent glowing insertion caret and a smart cursor-dodging hint pill.
+func (a *AppState) editorDropOverlayView(target string) {
+	active := ui.NewMemo(func() bool {
+		return a.EditorDragOn.Get() && a.EditorDragTarget.Get() == target && a.EditorDragKind.Get() != ""
+	})
+	ui.Show(active, func() {
+		overlay := ui.Box().Label("EditorDropOverlay_"+target).PassThrough(true).Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Right(0),
+			s.Bottom(0),
+			s.ZIndex(25),
+		)
+
+		overlay.Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W <= 2 || r.H <= 2 {
+				return
+			}
+			dark := a.DarkMode.Get()
+			tok := TokensFor(dark)
+			kind := a.EditorDragKind.Peek()
+			mx := a.EditorDragMouseX.Peek()
+			my := a.EditorDragMouseY.Peek()
+			cx := a.EditorDropCaretX.Peek()
+			cy := a.EditorDropCaretY.Peek()
+			ch := a.EditorDropCaretH.Peek()
+			if ch < 14 {
+				ch = 22
+			}
+
+			// Normalized spotlight center clamped strictly inside (0.01, 0.99)
+			fx := min(max(mx/r.W, 0.01), 0.99)
+			fy := min(max(my/r.H, 0.01), 0.99)
+
+			// Base translucent veil color (cool Fluent tint)
+			var rC, gC, bC uint8
+			if dark {
+				rC, gC, bC = 18, 28, 42
+			} else {
+				rC, gC, bC = 232, 243, 255
+			}
+			if kind == "file" {
+				// External file/folder drag: translucent editor overlay with clear spotlight around mouse
+				p.FillRadialGradient(r, ui.RadialGradient{
+					Center: ui.Point{X: fx, Y: fy},
+					Radius: 155,
+					Stops: []ui.GradientStop{
+						{Color: s.RGBA(rC, gC, bC, 0.02), At: 0.0},
+						{Color: s.RGBA(rC, gC, bC, 0.07), At: 0.42},
+						{Color: s.RGBA(rC, gC, bC, 0.46), At: 0.78},
+						{Color: s.RGBA(rC, gC, bC, 0.62), At: 1.0},
+					},
+				}, tok.CornerRadius)
+			} else {
+				// Internal @ref chip drag: lighter vignette around spotlight for effortless aiming
+				p.FillRadialGradient(r, ui.RadialGradient{
+					Center: ui.Point{X: fx, Y: fy},
+					Radius: 145,
+					Stops: []ui.GradientStop{
+						{Color: s.RGBA(rC, gC, bC, 0.0), At: 0.0},
+						{Color: s.RGBA(rC, gC, bC, 0.04), At: 0.48},
+						{Color: s.RGBA(rC, gC, bC, 0.24), At: 1.0},
+					},
+				}, tok.CornerRadius)
+			}
+
+			// Dashed accent border around editor
+			p.StrokeDashed(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, tok.Accent, tok.CornerRadius, 2)
+
+			// High-visibility insertion caret when DropInsertMode == "pointer" (and TextArea is active)
+			hasTA := (target == "intent" && a.IntentRef != nil) || (target == "result" && a.ResultRef != nil)
+			if a.DropInsertModeSig.Peek() != "caret" && hasTA && cy >= -ch && cy <= r.H+4 {
+				clampedX := min(max(cx, 6), r.W-6)
+				clampedY := min(max(cy, 4), r.H-ch-4)
+
+				// 1. Subtle highlight band across the target line
+				lineTint := s.RGBA(15, 108, 189, 0.09)
+				haloColor := s.RGBA(15, 108, 189, 0.24)
+				if dark {
+					lineTint = s.RGBA(71, 158, 245, 0.12)
+					haloColor = s.RGBA(71, 158, 245, 0.28)
+				}
+				p.Fill(ui.Rect{X: r.X + 4, Y: r.Y + clampedY - 1, W: max(0, r.W-8), H: ch + 2}, lineTint, 3)
+
+				// 2. Soft vertical glow halo
+				p.Fill(ui.Rect{X: r.X + clampedX - 5.5, Y: r.Y + clampedY - 3, W: 11, H: ch + 6}, haloColor, 5.5)
+
+				// 3. Crisp 3px bright accent caret bar
+				p.Fill(ui.Rect{X: r.X + clampedX - 1.5, Y: r.Y + clampedY - 2, W: 3, H: ch + 4}, tok.Accent, 1.5)
+
+				// 4. Prominent top pin head (9px circle + white center dot) & bottom anchor dot
+				p.Fill(ui.Rect{X: r.X + clampedX - 4.5, Y: r.Y + clampedY - 7.5, W: 9, H: 9}, tok.Accent, 4.5)
+				p.Fill(ui.Rect{X: r.X + clampedX - 1.5, Y: r.Y + clampedY - 4.5, W: 3, H: 3}, s.Hex("#ffffff"), 1.5)
+				p.Fill(ui.Rect{X: r.X + clampedX - 2.5, Y: r.Y + clampedY + ch + 0.5, W: 5, H: 5}, tok.Accent, 2.5)
+			}
+		})
+
+		ui.Effect(func() {
+			_ = a.EditorDragMouseX.Get()
+			_ = a.EditorDragMouseY.Get()
+			_ = a.EditorDropCaretX.Get()
+			_ = a.EditorDropCaretY.Get()
+			_ = a.EditorDragKind.Get()
+			_ = a.DropInsertModeSig.Get()
+			_ = a.DarkMode.Get()
+			overlay.Repaint()
+		})
+
+		// Smart floating hint pill that dodges the mouse pointer vertically so it never blocks the drop point
+		pillAtTop := ui.NewMemo(func() bool { return a.EditorDragMouseY.Get() > 110 })
+		overlay.Children(func() {
+			ui.Column().PassThrough(true).Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Padding(12),
+				s.Align(s.Center),
+				s.Justify(func() s.Alignment {
+					if pillAtTop.Get() {
+						return s.Start
+					}
+					return s.End
+				}),
+			).Children(func() {
+				ui.Row().PassThrough(true).Style(
+					s.PaddingX(14),
+					s.PaddingY(7),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Radius(16),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).PopupBg }),
+					s.BorderWidth(1),
+					s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }),
+					s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(0, 0, 0, 0.22)}),
+				).Children(func() {
+					ui.Icon(iconSparkle16).Style(s.Size(15, 15), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
+					ui.Text(func() string {
+						if a.EditorDragKind.Get() == "ref" {
+							id := a.EditorDragRefID.Get()
+							if id != "" {
+								return a.T("drag.editorInsertRef", "id", id)
+							}
+						}
+						return a.T("drag.editorAddLink")
+					}).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.NoWrap(true))
+				})
+			})
+		})
 	})
 }
 

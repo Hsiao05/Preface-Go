@@ -44,6 +44,7 @@ type Settings struct {
 	MaxQuestions             int            `json:"maxQuestions"`
 	TidyUseStyleSamples      bool           `json:"tidyUseStyleSamples"`
 	ShowTokenUsage           bool           `json:"showTokenUsage"`
+	DropInsertMode           string         `json:"dropInsertMode"` // pointer | caret
 	LengthWarnThreshold      int            `json:"lengthWarnThreshold"`
 	CopyToWorkDir            bool           `json:"copyToWorkDir"`
 	WorkDir                  string         `json:"workDir"`
@@ -73,6 +74,7 @@ func DefaultSettings() Settings {
 		MaxQuestions:             3,
 		TidyUseStyleSamples:      false,
 		ShowTokenUsage:           true,
+		DropInsertMode:           "pointer",
 		LengthWarnThreshold:      60000,
 		SnapshotRetentionMinutes: 1440,
 		Speech: SpeechSettings{
@@ -279,6 +281,9 @@ func (s *Store) LoadSettings() Settings {
 	}
 	if cfg.FontSize < 11 || cfg.FontSize > 22 {
 		cfg.FontSize = 13.5
+	}
+	if cfg.DropInsertMode != "caret" {
+		cfg.DropInsertMode = "pointer"
 	}
 	if cfg.UILanguage != "en" {
 		cfg.UILanguage = "zh"
