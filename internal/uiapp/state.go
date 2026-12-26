@@ -1,0 +1,1861 @@
+package uiapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+
+	"preface-go/internal/core"
+	"preface-go/internal/i18n"
+	"preface-go/internal/llm"
+	"preface-go/internal/speech"
+	"preface-go/internal/store"
+)
+
+// Host abstracts desktop OS operations so the UI can be tested headlessly without a native window.
+type Host interface {
+	PickFiles() ([]string, error)
+	WriteClipboard(text string) error
+	RevealInFolder(path string) error
+	SetAlwaysOnTop(on bool)
+	SetOpenAtLogin(on bool) error
+	RegisterShortcut(acc string) error
+	SystemDark() bool
+	RefreshTrayLanguage(lang string)
+}
+
+// PendingProtectedReplace holds a text transform result awaiting user confirmation because protected tokens changed.
+type PendingProtectedReplace struct {
+	Action string // tidy | expression | translate
+	Result string
+	Issues []core.ProtectedTokenIssue
+}
+
+// AppState owns all reactive signals and business logic controllers for Preface Go.
+type AppState struct {
+	Store   *store.Store
+	LLM     *llm.Client
+	Speech  *speech.Client
+	Rec     *speech.Recorder
+	Host    Host
+	PostFn  func(func()) // bound to ui.Current().Post once view mounts
+
+	// Settings & Theme
+	Settings    *ui.Signal[store.Settings]
+	UILang      *ui.Signal[string]
+	DarkMode    *ui.Signal[bool]
+	AlwaysOnTop *ui.Signal[bool]
+
+	// Working Draft Signals
+	DraftID         string
+	IntentText      *ui.Signal[string]
+	Files           *ui.Signal[[]core.FileResource]
+	Corpora         *ui.Signal[[]core.CorpusResource]
+	NextFileNo      int
+	NextCorpusNo    int
+	Target          *ui.Signal[string] // "local" | "web"
+	Mode            *ui.Signal[string] // "auto" | "simple" | "markdown"
+	StyleID         *ui.Signal[string]
+	ReplyFormat     *ui.Signal[string] // "none" | "markdown" | "plain"
+	PromptSelection *ui.Signal[*core.PromptSelection]
+
+	// Result & Optimization State
+	ActiveTab        *ui.Signal[int]  // 0 = Original, 1 = Result
+	ResultText       *ui.Signal[string]
+	ResultPreview    *ui.Signal[bool] // true = Markdown rendered, false = raw edit
+	ResultStale      *ui.Signal[bool]
+	ResultEdited     bool
+	ResolvedMode     *ui.Signal[string]
+	StreamingDone    *ui.Signal[bool]
+	UsageText        *ui.Signal[string]
+	ClarifyOpen      *ui.Signal[bool]
+	ClarifyIntent    *ui.Signal[string]
+	ClarifyQuestions *ui.Signal[[]core.ClarifyQuestion]
+	ClarifyAnswers   *ui.Signal[map[string]core.ClarifyAnswer]
+	ClarifyCorrect   *ui.Signal[string]
+	Session          *core.OptimizationState
+	ActivePromptSnap *core.PromptSelection
+	FallbackStreak   int
+
+	// Autocomplete (@ref)
+	IntentRef    *ui.TextAreaElement
+	AtOpen       *ui.Signal[bool]
+	AtQuery      *ui.Signal[string]
+	AtStartRune  int
+	AtSelected   *ui.Signal[int]
+
+	// Transient Status
+	Busy         *ui.Signal[bool]
+	BusyStatus   *ui.Signal[string]
+	Recording    *ui.Signal[bool]
+	RecordLevel  *ui.Signal[float32]
+	NoticeText   *ui.Signal[string]
+	NoticeKind   *ui.Signal[string] // info | warn | error
+	CopyFlash    *ui.Signal[bool]
+	CanUndoClear *ui.Signal[bool]
+
+	// Dialog Open Signals & Editors
+	ShowSettings      *ui.Signal[bool]
+	SettingsTab       *ui.Signal[int]
+	ShowPromptLib     *ui.Signal[bool]
+	PromptLibItems    *ui.Signal[[]core.PromptLibraryItem]
+	PromptLibSearch   *ui.Signal[string]
+	PromptLibEditID   *ui.Signal[string]
+	PromptLibTitle    *ui.Signal[string]
+	PromptLibContent  *ui.Signal[string]
+
+	ShowCorpusModal *ui.Signal[bool]
+	CorpusEditID    string
+	CorpusTitle     *ui.Signal[string]
+	CorpusContent   *ui.Signal[string]
+
+	ShowFileModal *ui.Signal[bool]
+	FileEditID    *ui.Signal[string]
+	FileNote      *ui.Signal[string]
+	FilePerm      *ui.Signal[string]
+
+	ShowAudioModal  *ui.Signal[bool]
+	AudioFileID     *ui.Signal[string]
+	AudioResult     *ui.Signal[string]
+	AudioBusy       *ui.Signal[bool]
+
+	ShowCopyIssues *ui.Signal[bool]
+	CopyIssues     *ui.Signal[core.PreCopyCheckResult]
+	CopyPendingBody string
+
+	ShowProtectedDlg *ui.Signal[bool]
+	PendingReplace   *ui.Signal[*PendingProtectedReplace]
+
+	ShowUploadList *ui.Signal[bool]
+	UploadFiles    *ui.Signal[[]core.FileResource]
+
+	// Settings Form Signals
+	Profiles         *ui.Signal[[]store.ModelProfile]
+	SelectedProfID   *ui.Signal[string]
+	ProfName         *ui.Signal[string]
+	ProfFormat       *ui.Signal[string]
+	ProfBaseURL      *ui.Signal[string]
+	ProfModel        *ui.Signal[string]
+	ProfAPIKey       *ui.Signal[string]
+	ProfHasKey       *ui.Signal[bool]
+	ProfTestMsg      *ui.Signal[string]
+	SpeechPreset     *ui.Signal[string]
+	SpeechBaseURL    *ui.Signal[string]
+	SpeechModel      *ui.Signal[string]
+	SpeechAPIType    *ui.Signal[string]
+	SpeechLang       *ui.Signal[string]
+	SpeechAPIKey     *ui.Signal[string]
+	SpeechHasKey     *ui.Signal[bool]
+	StyleItems       *ui.Signal[[]store.StyleItem]
+	SelectedStyleID  *ui.Signal[string]
+	StyleEditText    *ui.Signal[string]
+	HistorySnaps     *ui.Signal[[]store.DraftSnapshot]
+	ShortcutInput    *ui.Signal[string]
+	TransTargetInput *ui.Signal[string]
+	AutoLaunchSig    *ui.Signal[bool]
+	ShowTokenSig     *ui.Signal[bool]
+	ThemeChoice      *ui.Signal[string]
+	CorpusInfoChoice *ui.Signal[string]
+	MaxQuestionsStr  *ui.Signal[string]
+
+	mu         sync.Mutex
+	cancelRun  context.CancelFunc
+	draftEpoch uint64
+}
+
+// NewAppState hydrates reactive signals from Store.
+func NewAppState(st *store.Store, host Host) *AppState {
+	cfg := st.LoadSettings()
+	draft := st.LoadCurrentDraft()
+	pl := st.LoadPromptLibrary()
+	pf := st.LoadProfiles()
+	sf := st.LoadStyles()
+
+	dark := false
+	switch cfg.Theme {
+	case "dark":
+		dark = true
+	case "light":
+		dark = false
+	default:
+		if host != nil {
+			dark = host.SystemDark()
+		}
+	}
+
+	_, hasPrev := st.LoadPreviousDraft()
+
+	target := string(draft.Target)
+	if target == "" {
+		target = string(cfg.DefaultTarget)
+	}
+	mode := string(draft.Mode)
+	if mode == "" {
+		mode = string(cfg.DefaultMode)
+	}
+	styleID := draft.StyleID
+	if styleID == "" {
+		styleID = cfg.DefaultStyleID
+	}
+	replyFmt := string(draft.ReplyFormat)
+	if replyFmt == "" {
+		replyFmt = string(cfg.DefaultReplyFormat)
+	}
+	resText := ""
+	resStale := false
+	resEdited := false
+	if draft.Result != nil {
+		resText = draft.Result.Text
+		resStale = draft.Result.Stale
+		resEdited = draft.Result.EditedByUser
+	}
+
+	stApp := &AppState{
+		Store:            st,
+		LLM:              llm.NewClient(),
+		Speech:           speech.NewClient(),
+		Rec:              &speech.Recorder{},
+		Host:             host,
+		Settings:         ui.NewSignalFunc(cfg, nil),
+		UILang:           ui.NewSignal(cfg.UILanguage),
+		DarkMode:         ui.NewSignal(dark),
+		AlwaysOnTop:      ui.NewSignal(cfg.AlwaysOnTop),
+		DraftID:          draft.ID,
+		IntentText:       ui.NewSignal(draft.IntentText),
+		Files:            ui.NewSignalFunc(draft.Files, nil),
+		Corpora:          ui.NewSignalFunc(draft.Corpora, nil),
+		NextFileNo:       max(1, draft.NextFileNo),
+		NextCorpusNo:     max(1, draft.NextCorpusNo),
+		Target:           ui.NewSignal(target),
+		Mode:             ui.NewSignal(mode),
+		StyleID:          ui.NewSignal(styleID),
+		ReplyFormat:      ui.NewSignal(replyFmt),
+		PromptSelection:  ui.NewSignalFunc(draft.PromptSelection, nil),
+		ActiveTab:        ui.NewSignal(0),
+		ResultText:       ui.NewSignal(resText),
+		ResultPreview:    ui.NewSignal(true),
+		ResultStale:      ui.NewSignal(resStale),
+		ResultEdited:     resEdited,
+		ResolvedMode:     ui.NewSignal(""),
+		StreamingDone:    ui.NewSignal(true),
+		UsageText:        ui.NewSignal(""),
+		ClarifyOpen:      ui.NewSignal(false),
+		ClarifyIntent:    ui.NewSignal(""),
+		ClarifyQuestions: ui.NewSignalFunc([]core.ClarifyQuestion(nil), nil),
+		ClarifyAnswers:   ui.NewSignalFunc(map[string]core.ClarifyAnswer{}, nil),
+		ClarifyCorrect:   ui.NewSignal(""),
+		Session:          draft.Optimization,
+		FallbackStreak:   draft.FallbackStreak,
+		AtOpen:           ui.NewSignal(false),
+		AtQuery:          ui.NewSignal(""),
+		AtSelected:       ui.NewSignal(0),
+		Busy:             ui.NewSignal(false),
+		BusyStatus:       ui.NewSignal(""),
+		Recording:        ui.NewSignal(false),
+		RecordLevel:      ui.NewSignal(float32(0)),
+		NoticeText:       ui.NewSignal(""),
+		NoticeKind:       ui.NewSignal("info"),
+		CopyFlash:        ui.NewSignal(false),
+		CanUndoClear:     ui.NewSignal(hasPrev),
+		ShowSettings:     ui.NewSignal(false),
+		SettingsTab:      ui.NewSignal(0),
+		ShowPromptLib:    ui.NewSignal(false),
+		PromptLibItems:   ui.NewSignalFunc(pl.Items, nil),
+		PromptLibSearch:  ui.NewSignal(""),
+		PromptLibEditID:  ui.NewSignal(""),
+		PromptLibTitle:   ui.NewSignal(""),
+		PromptLibContent: ui.NewSignal(""),
+		ShowCorpusModal:  ui.NewSignal(false),
+		CorpusTitle:      ui.NewSignal(""),
+		CorpusContent:    ui.NewSignal(""),
+		ShowFileModal:    ui.NewSignal(false),
+		FileEditID:       ui.NewSignal(""),
+		FileNote:         ui.NewSignal(""),
+		FilePerm:         ui.NewSignal(string(core.PermEditable)),
+		ShowAudioModal:   ui.NewSignal(false),
+		AudioFileID:      ui.NewSignal(""),
+		AudioResult:      ui.NewSignal(""),
+		AudioBusy:        ui.NewSignal(false),
+		ShowCopyIssues:   ui.NewSignal(false),
+		CopyIssues:       ui.NewSignalFunc(core.PreCopyCheckResult{}, nil),
+		ShowProtectedDlg: ui.NewSignal(false),
+		PendingReplace:   ui.NewSignalFunc[*PendingProtectedReplace](nil, nil),
+		ShowUploadList:   ui.NewSignal(false),
+		UploadFiles:      ui.NewSignalFunc([]core.FileResource(nil), nil),
+		Profiles:         ui.NewSignalFunc(pf.Profiles, nil),
+		SelectedProfID:   ui.NewSignal(""),
+		ProfName:         ui.NewSignal(""),
+		ProfFormat:       ui.NewSignal(string(core.FormatOpenAI)),
+		ProfBaseURL:      ui.NewSignal(""),
+		ProfModel:        ui.NewSignal(""),
+		ProfAPIKey:       ui.NewSignal(""),
+		ProfHasKey:       ui.NewSignal(false),
+		ProfTestMsg:      ui.NewSignal(""),
+		SpeechPreset:     ui.NewSignal(cfg.Speech.Preset),
+		SpeechBaseURL:    ui.NewSignal(cfg.Speech.BaseURL),
+		SpeechModel:      ui.NewSignal(cfg.Speech.Model),
+		SpeechAPIType:    ui.NewSignal(cfg.Speech.APIType),
+		SpeechLang:       ui.NewSignal(cfg.Speech.Language),
+		SpeechAPIKey:     ui.NewSignal(""),
+		SpeechHasKey:     ui.NewSignal(st.Secrets().Has(store.SpeechSecretKey)),
+		StyleItems:       ui.NewSignalFunc(sf.Items, nil),
+		SelectedStyleID:  ui.NewSignal("role"),
+		StyleEditText:    ui.NewSignal(""),
+		HistorySnaps:     ui.NewSignalFunc([]store.DraftSnapshot(nil), nil),
+		ShortcutInput:    ui.NewSignal(cfg.Shortcut),
+		TransTargetInput: ui.NewSignal(cfg.TranslationTarget),
+		AutoLaunchSig:    ui.NewSignal(cfg.AutoLaunch),
+		ShowTokenSig:     ui.NewSignal(cfg.ShowTokenUsage),
+		ThemeChoice:      ui.NewSignal(cfg.Theme),
+		CorpusInfoChoice: ui.NewSignal(cfg.CorpusInfo),
+		MaxQuestionsStr:  ui.NewSignal(fmt.Sprintf("%d", cfg.MaxQuestions)),
+	}
+
+	if draft.Optimization != nil {
+		stApp.ClarifyIntent.Set(draft.Optimization.Intent)
+		stApp.ResolvedMode.Set(string(draft.Optimization.ResolvedMode))
+		if len(draft.Optimization.Questions) > 0 && resText == "" {
+			stApp.ClarifyQuestions.Set(draft.Optimization.Questions)
+			if draft.Optimization.Answers != nil {
+				stApp.ClarifyAnswers.Set(draft.Optimization.Answers)
+			}
+			stApp.ClarifyOpen.Set(true)
+		}
+	}
+	stApp.loadSelectedProfileForm(pf)
+	stApp.loadSelectedStyleForm("role")
+	return stApp
+}
+
+func (a *AppState) T(key string, params ...string) string {
+	return i18n.T(a.UILang.Get(), key, params...)
+}
+
+func (a *AppState) TPeek(key string, params ...string) string {
+	return i18n.T(a.UILang.Peek(), key, params...)
+}
+
+func (a *AppState) post(fn func()) {
+	if a.PostFn != nil {
+		a.PostFn(fn)
+		return
+	}
+	fn()
+}
+
+func (a *AppState) SetNotice(kind, text string) {
+	a.NoticeKind.Set(kind)
+	a.NoticeText.Set(text)
+}
+
+func (a *AppState) ClearNotice() {
+	a.NoticeText.Set("")
+}
+
+// SnapshotDraft serializes the current UI signals into a core.Draft.
+func (a *AppState) SnapshotDraft() core.Draft {
+	var res *core.DraftResult
+	if txt := a.ResultText.Peek(); txt != "" {
+		res = &core.DraftResult{
+			Text:         txt,
+			EditedByUser: a.ResultEdited,
+			Stale:        a.ResultStale.Peek(),
+		}
+	}
+	return core.Draft{
+		ID:              a.DraftID,
+		Status:          "editing",
+		IntentText:      a.IntentText.Peek(),
+		Files:           append([]core.FileResource(nil), a.Files.Peek()...),
+		Corpora:         append([]core.CorpusResource(nil), a.Corpora.Peek()...),
+		NextFileNo:      a.NextFileNo,
+		NextCorpusNo:    a.NextCorpusNo,
+		Target:          core.Target(a.Target.Peek()),
+		Mode:            core.Mode(a.Mode.Peek()),
+		StyleID:         a.StyleID.Peek(),
+		ReplyFormat:     core.ReplyFormat(a.ReplyFormat.Peek()),
+		Optimization:    a.Session,
+		Result:          res,
+		FallbackStreak:  a.FallbackStreak,
+		PromptSelection: a.PromptSelection.Peek(),
+		UpdatedAt:       time.Now().UnixMilli(),
+	}
+}
+
+func (a *AppState) PersistDraft() {
+	_ = a.Store.SaveCurrentDraft(a.SnapshotDraft())
+}
+
+func (a *AppState) MarkResultStaleIfNeeded() {
+	if a.ResultText.Peek() != "" && !a.ResultStale.Peek() {
+		a.ResultStale.Set(true)
+	}
+}
+
+// ---------- Resources: Files & Corpora ----------
+
+func (a *AppState) AddFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	existing := a.Files.Peek()
+	known := make(map[string]bool, len(existing))
+	for _, f := range existing {
+		known[strings.ToLower(f.Path)] = true
+	}
+
+	var accepted []core.FileResource
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		key := strings.ToLower(p)
+		if known[key] {
+			continue
+		}
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		known[key] = true
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")
+		accepted = append(accepted, core.FileResource{
+			Name:       filepath.Base(p),
+			Path:       p,
+			Ext:        ext,
+			Size:       info.Size(),
+			MTime:      info.ModTime().UnixMilli(),
+			Permission: core.PermEditable,
+		})
+	}
+	if len(accepted) == 0 {
+		return
+	}
+
+	alloc := core.AllocateIDs(core.AllocationInput{
+		Files:        existing,
+		Corpora:      a.Corpora.Peek(),
+		IntentText:   a.IntentText.Peek(),
+		NextFileNo:   a.NextFileNo,
+		NextCorpusNo: a.NextCorpusNo,
+	}, "file", len(accepted))
+
+	for i := range accepted {
+		accepted[i].ID = alloc.FileIDs[i]
+	}
+	a.NextFileNo = alloc.NextFileNo
+	a.Files.Set(append(append([]core.FileResource(nil), existing...), accepted...))
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+func (a *AppState) PickAndAddFiles() {
+	if a.Host == nil {
+		return
+	}
+	go func() {
+		paths, err := a.Host.PickFiles()
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		a.post(func() { a.AddFiles(paths) })
+	}()
+}
+
+func (a *AppState) RemoveFile(id string) {
+	files := a.Files.Peek()
+	next := make([]core.FileResource, 0, len(files))
+	for _, f := range files {
+		if f.ID != id {
+			next = append(next, f)
+		}
+	}
+	a.Files.Set(next)
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+func (a *AppState) OpenFileModal(id string) {
+	for _, f := range a.Files.Peek() {
+		if f.ID == id {
+			a.FileEditID.Set(f.ID)
+			a.FileNote.Set(f.Note)
+			a.FilePerm.Set(string(f.Permission))
+			a.ShowFileModal.Set(true)
+			return
+		}
+	}
+}
+
+func (a *AppState) SaveFileModal() {
+	id := a.FileEditID.Peek()
+	files := append([]core.FileResource(nil), a.Files.Peek()...)
+	for i := range files {
+		if files[i].ID == id {
+			files[i].Note = strings.TrimSpace(a.FileNote.Peek())
+			files[i].Permission = core.Permission(a.FilePerm.Peek())
+			break
+		}
+	}
+	a.Files.Set(files)
+	a.ShowFileModal.Set(false)
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+func (a *AppState) OpenAddCorpus() {
+	a.CorpusEditID = ""
+	a.CorpusTitle.Set("")
+	a.CorpusContent.Set("")
+	a.ShowCorpusModal.Set(true)
+}
+
+func (a *AppState) OpenEditCorpus(id string) {
+	for _, c := range a.Corpora.Peek() {
+		if c.ID == id {
+			a.CorpusEditID = c.ID
+			a.CorpusTitle.Set(c.Title)
+			a.CorpusContent.Set(c.Content)
+			a.ShowCorpusModal.Set(true)
+			return
+		}
+	}
+}
+
+func (a *AppState) SaveCorpusModal() {
+	content := strings.TrimSpace(a.CorpusContent.Peek())
+	if content == "" {
+		a.ShowCorpusModal.Set(false)
+		return
+	}
+	title := strings.TrimSpace(a.CorpusTitle.Peek())
+	src := core.TitleSourceNone
+	if title != "" {
+		src = core.TitleSourceUser
+	}
+	corpora := append([]core.CorpusResource(nil), a.Corpora.Peek()...)
+
+	if a.CorpusEditID != "" {
+		for i := range corpora {
+			if corpora[i].ID == a.CorpusEditID {
+				corpora[i].Title = title
+				corpora[i].TitleSource = src
+				corpora[i].Content = content
+				corpora[i].Chars = utf8.RuneCountInString(content)
+				break
+			}
+		}
+	} else {
+		id, _, nextC := core.AllocateOneID(core.AllocationInput{
+			Files:        a.Files.Peek(),
+			Corpora:      corpora,
+			IntentText:   a.IntentText.Peek(),
+			NextFileNo:   a.NextFileNo,
+			NextCorpusNo: a.NextCorpusNo,
+		}, "corpus")
+		a.NextCorpusNo = nextC
+		corpora = append(corpora, core.CorpusResource{
+			ID:          id,
+			Title:       title,
+			TitleSource: src,
+			Content:     content,
+			Chars:       utf8.RuneCountInString(content),
+			CreatedAt:   time.Now().UnixMilli(),
+		})
+	}
+	a.Corpora.Set(corpora)
+	a.ShowCorpusModal.Set(false)
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+func (a *AppState) AddCorpusDirect(title, content string, src core.TitleSource) string {
+	corpora := append([]core.CorpusResource(nil), a.Corpora.Peek()...)
+	id, _, nextC := core.AllocateOneID(core.AllocationInput{
+		Files:        a.Files.Peek(),
+		Corpora:      corpora,
+		IntentText:   a.IntentText.Peek(),
+		NextFileNo:   a.NextFileNo,
+		NextCorpusNo: a.NextCorpusNo,
+	}, "corpus")
+	a.NextCorpusNo = nextC
+	corpora = append(corpora, core.CorpusResource{
+		ID:          id,
+		Title:       title,
+		TitleSource: src,
+		Content:     content,
+		Chars:       utf8.RuneCountInString(content),
+		CreatedAt:   time.Now().UnixMilli(),
+	})
+	a.Corpora.Set(corpora)
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+	return id
+}
+
+func (a *AppState) RemoveCorpus(id string) {
+	corpora := a.Corpora.Peek()
+	next := make([]core.CorpusResource, 0, len(corpora))
+	for _, c := range corpora {
+		if c.ID != id {
+			next = append(next, c)
+		}
+	}
+	a.Corpora.Set(next)
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+// InsertRefAtCaret inserts @F1 or @C1 into IntentText (replacing active @query if open).
+func (a *AppState) InsertRefAtCaret(id string) {
+	token := "@" + id + " "
+	if a.IntentRef != nil {
+		start, end := a.IntentRef.TextSelection()
+		if a.AtOpen.Peek() && a.AtStartRune >= 0 && a.AtStartRune <= start {
+			a.IntentRef.ReplaceText(a.AtStartRune, end, token)
+		} else {
+			a.IntentRef.ReplaceText(start, end, token)
+		}
+		a.AtOpen.Set(false)
+		a.IntentRef.Focus()
+	} else {
+		cur := a.IntentText.Peek()
+		if cur != "" && !strings.HasSuffix(cur, " ") && !strings.HasSuffix(cur, "\n") {
+			cur += " "
+		}
+		a.IntentText.Set(cur + token)
+		a.AtOpen.Set(false)
+	}
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+// AppendIntentText appends voice or transcribed text cleanly to IntentText.
+func (a *AppState) AppendIntentText(extra string) {
+	extra = strings.TrimSpace(extra)
+	if extra == "" {
+		return
+	}
+	cur := a.IntentText.Peek()
+	if strings.TrimSpace(cur) == "" {
+		a.IntentText.Set(extra)
+	} else if strings.HasSuffix(cur, "\n") {
+		a.IntentText.Set(cur + extra)
+	} else {
+		a.IntentText.Set(cur + "\n" + extra)
+	}
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+// ---------- Clear & Undo Clear ----------
+
+func (a *AppState) ClearDraft() {
+	cur := a.SnapshotDraft()
+	if strings.TrimSpace(cur.IntentText) == "" && len(cur.Files) == 0 && len(cur.Corpora) == 0 && cur.Result == nil {
+		return
+	}
+	a.CancelActiveRun()
+	_ = a.Store.SavePreviousDraft(cur)
+	_ = a.Store.SaveSnapshot(cur)
+	a.CanUndoClear.Set(true)
+	a.loadDraftIntoSignals(core.CreateDraft(core.NewDraftID(time.Now())))
+	a.PersistDraft()
+}
+
+func (a *AppState) UndoClear() {
+	prev, ok := a.Store.LoadPreviousDraft()
+	if !ok || prev == nil {
+		return
+	}
+	a.CancelActiveRun()
+	a.loadDraftIntoSignals(*prev)
+	a.CanUndoClear.Set(false)
+	a.PersistDraft()
+}
+
+func (a *AppState) loadDraftIntoSignals(d core.Draft) {
+	a.mu.Lock()
+	a.draftEpoch++
+	a.mu.Unlock()
+
+	cfg := a.Settings.Peek()
+	a.DraftID = d.ID
+	a.IntentText.Set(d.IntentText)
+	a.Files.Set(append([]core.FileResource(nil), d.Files...))
+	a.Corpora.Set(append([]core.CorpusResource(nil), d.Corpora...))
+	a.NextFileNo = max(1, d.NextFileNo)
+	a.NextCorpusNo = max(1, d.NextCorpusNo)
+	if d.Target != "" {
+		a.Target.Set(string(d.Target))
+	} else {
+		a.Target.Set(string(cfg.DefaultTarget))
+	}
+	if d.Mode != "" {
+		a.Mode.Set(string(d.Mode))
+	} else {
+		a.Mode.Set(string(cfg.DefaultMode))
+	}
+	if d.StyleID != "" {
+		a.StyleID.Set(d.StyleID)
+	} else {
+		a.StyleID.Set(cfg.DefaultStyleID)
+	}
+	if d.ReplyFormat != "" {
+		a.ReplyFormat.Set(string(d.ReplyFormat))
+	} else {
+		a.ReplyFormat.Set(string(cfg.DefaultReplyFormat))
+	}
+	a.PromptSelection.Set(d.PromptSelection)
+	a.Session = d.Optimization
+	a.FallbackStreak = d.FallbackStreak
+	a.ClarifyOpen.Set(false)
+	a.ClarifyQuestions.Set(nil)
+	a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
+	a.ClarifyCorrect.Set("")
+	a.UsageText.Set("")
+	if d.Result != nil && d.Result.Text != "" {
+		a.ResultText.Set(d.Result.Text)
+		a.ResultStale.Set(d.Result.Stale)
+		a.ResultEdited = d.Result.EditedByUser
+		a.ActiveTab.Set(1)
+	} else {
+		a.ResultText.Set("")
+		a.ResultStale.Set(false)
+		a.ResultEdited = false
+		a.ActiveTab.Set(0)
+	}
+}
+
+// ---------- Copy Prompt Flow ----------
+
+func (a *AppState) ActiveCopyBody() string {
+	if a.ActiveTab.Peek() == 1 && strings.TrimSpace(a.ResultText.Peek()) != "" {
+		return a.ResultText.Peek()
+	}
+	if strings.TrimSpace(a.ResultText.Peek()) != "" && !a.ResultStale.Peek() {
+		return a.ResultText.Peek()
+	}
+	return a.IntentText.Peek()
+}
+
+func (a *AppState) StartCopyPrompt() {
+	body := a.ActiveCopyBody()
+	if strings.TrimSpace(body) == "" && len(a.Files.Peek()) == 0 && len(a.Corpora.Peek()) == 0 {
+		return
+	}
+	draft := a.SnapshotDraft()
+	missing := map[string]bool{}
+	for _, f := range draft.Files {
+		if _, err := os.Stat(f.Path); err != nil {
+			missing[f.ID] = true
+		}
+	}
+	cfg := a.Settings.Peek()
+	check := core.PreCopyCheck(draft, body, missing, cfg.LengthWarnThreshold, a.UILang.Peek())
+	if len(check.Issues) > 0 {
+		a.CopyPendingBody = body
+		a.CopyIssues.Set(check)
+		a.ShowCopyIssues.Set(true)
+		return
+	}
+	a.ExecuteCopy(body, nil)
+}
+
+func (a *AppState) ExecuteCopy(body string, excluded map[string]bool) {
+	a.ShowCopyIssues.Set(false)
+	draft := a.SnapshotDraft()
+	cfg := a.Settings.Peek()
+	assembled := core.AssembleFromDraft(draft, body, cfg.LengthWarnThreshold, excluded)
+	if a.Host != nil {
+		if err := a.Host.WriteClipboard(assembled.Text); err != nil {
+			a.SetNotice("error", err.Error())
+			return
+		}
+	}
+	_ = a.Store.SaveSnapshot(draft)
+	a.CopyFlash.Set(true)
+	go func() {
+		time.Sleep(1600 * time.Millisecond)
+		a.post(func() { a.CopyFlash.Set(false) })
+	}()
+	if len(assembled.Uploads) > 0 {
+		a.UploadFiles.Set(assembled.Uploads)
+		a.ShowUploadList.Set(true)
+	}
+}
+
+// ---------- LLM Helpers & Operations ----------
+
+func (a *AppState) CancelActiveRun() {
+	a.mu.Lock()
+	cancel := a.cancelRun
+	a.cancelRun = nil
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.Busy.Set(false)
+	a.BusyStatus.Set("")
+	a.StreamingDone.Set(true)
+}
+
+func (a *AppState) startRunContext() (context.Context, uint64) {
+	a.CancelActiveRun()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	a.cancelRun = cancel
+	epoch := a.draftEpoch
+	a.mu.Unlock()
+	return ctx, epoch
+}
+
+func (a *AppState) isSameEpoch(epoch uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.draftEpoch == epoch
+}
+
+func (a *AppState) currentLLMProfile() (store.ModelProfile, string, bool) {
+	prof := a.Store.GetCurrentProfile()
+	if prof == nil || strings.TrimSpace(prof.BaseURL) == "" || strings.TrimSpace(prof.Model) == "" {
+		a.SetNotice("warn", a.TPeek("settings.needModel"))
+		return store.ModelProfile{}, "", false
+	}
+	key, err := a.Store.Secrets().Get(prof.ID)
+	if err != nil || strings.TrimSpace(key) == "" {
+		a.SetNotice("warn", a.TPeek("settings.needModel"))
+		return store.ModelProfile{}, "", false
+	}
+	return *prof, key, true
+}
+
+func formatUsageText(u *core.UsageInfo) string {
+	if u == nil {
+		return ""
+	}
+	if u.Cached > 0 {
+		return fmt.Sprintf("in %d (cached %d) · out %d", u.Input, u.Cached, u.Output)
+	}
+	return fmt.Sprintf("in %d · out %d", u.Input, u.Output)
+}
+
+// Optimize runs Preface's full multi-turn prompt optimization flow with streaming & auto ref-remedy.
+func (a *AppState) Optimize() {
+	intent := strings.TrimSpace(a.IntentText.Peek())
+	if intent == "" {
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	cfg := a.Settings.Peek()
+	ov := a.Store.BuildPromptOverrides()
+	sel := a.PromptSelection.Peek()
+	a.ActivePromptSnap = sel
+
+	sysPrompt := core.BuildSystemPrompt(a.StyleID.Peek(), cfg.MaxQuestions, ov, sel)
+	userMsg := core.BuildOptimizeUserMessage(core.OptimizeInputParams{
+		Mode:            core.Mode(a.Mode.Peek()),
+		ReplyFormat:     core.ReplyFormat(a.ReplyFormat.Peek()),
+		Files:           a.Files.Peek(),
+		Corpora:         a.Corpora.Peek(),
+		IntentText:      intent,
+		MaxQuestions:    cfg.MaxQuestions,
+		CorpusInfo:      cfg.CorpusInfo,
+		PromptSelection: sel,
+	})
+	msgs := []core.ChatTurn{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userMsg},
+	}
+
+	ctx, epoch := a.startRunContext()
+	a.ClearNotice()
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("action.analyzing"))
+	a.StreamingDone.Set(false)
+	a.ClarifyOpen.Set(false)
+
+	filesSnap := append([]core.FileResource(nil), a.Files.Peek()...)
+	corporaSnap := append([]core.CorpusResource(nil), a.Corpora.Peek()...)
+	isTpl := sel != nil && sel.Mode == core.PromptModeTemplate
+	selectedMode := core.Mode(a.Mode.Peek())
+	lang := a.UILang.Peek()
+
+	go func() {
+		var acc strings.Builder
+		res, err := a.LLM.RunChat(ctx, llm.RunOptions{
+			Profile:  prof,
+			APIKey:   apiKey,
+			Messages: msgs,
+			Stream:   true,
+			OnDelta: func(delta string) {
+				acc.WriteString(delta)
+				full := acc.String()
+				phase := core.DetectStreamPhase(full)
+				if phase == "result" {
+					body := core.ExtractStreamResult(full)
+					a.post(func() {
+						if !a.isSameEpoch(epoch) {
+							return
+						}
+						a.BusyStatus.Set(a.TPeek("action.streaming"))
+						a.ActiveTab.Set(1)
+						a.ResultText.Set(body)
+					})
+				}
+			},
+			OnUsage: func(u core.UsageInfo) {
+				a.post(func() {
+					if a.isSameEpoch(epoch) && a.Settings.Peek().ShowTokenUsage {
+						a.UsageText.Set(formatUsageText(&u))
+					}
+				})
+			},
+		})
+		if err != nil {
+			a.post(func() {
+				if !a.isSameEpoch(epoch) {
+					return
+				}
+				a.Busy.Set(false)
+				a.StreamingDone.Set(true)
+				if !errors.Is(err, context.Canceled) {
+					a.SetNotice("error", err.Error())
+				}
+			})
+			return
+		}
+		if res.RetriedURL != "" {
+			prof.BaseURL = res.RetriedURL
+			_, _ = a.Store.SaveProfile(prof)
+		}
+
+		parsed := core.ParseReply(res.Text)
+		// Apply AI-generated corpus titles immediately
+		if len(parsed.Titles) > 0 {
+			a.post(func() {
+				if !a.isSameEpoch(epoch) {
+					return
+				}
+				corpora := append([]core.CorpusResource(nil), a.Corpora.Peek()...)
+				changed := false
+				for i := range corpora {
+					if strings.TrimSpace(corpora[i].Title) == "" {
+						if t, ok := parsed.Titles[corpora[i].ID]; ok && t != "" {
+							corpora[i].Title = t
+							corpora[i].TitleSource = core.TitleSourceAI
+							changed = true
+						}
+					}
+				}
+				if changed {
+					a.Corpora.Set(corpora)
+				}
+			})
+		}
+
+		resolved := parsed.Mode
+		if resolved == "" {
+			if selectedMode == core.ModeMarkdown {
+				resolved = core.ResolvedMarkdown
+			} else {
+				resolved = core.ResolvedSimple
+			}
+		}
+
+		session := &core.OptimizationState{
+			Messages: []core.ChatTurn{
+				{Role: "user", Content: userMsg},
+				{Role: "assistant", Content: res.Text},
+			},
+			Intent:       parsed.Intent,
+			ResolvedMode: resolved,
+			Questions:    parsed.Questions,
+			Answers:      map[string]core.ClarifyAnswer{},
+		}
+
+		if len(parsed.Questions) > 0 && !parsed.HasResult {
+			a.post(func() {
+				if !a.isSameEpoch(epoch) {
+					return
+				}
+				a.Session = session
+				a.ResolvedMode.Set(string(resolved))
+				a.ClarifyIntent.Set(parsed.Intent)
+				a.ClarifyQuestions.Set(parsed.Questions)
+				a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
+				a.ClarifyCorrect.Set("")
+				a.ClarifyOpen.Set(true)
+				a.Busy.Set(false)
+				a.StreamingDone.Set(true)
+				a.PersistDraft()
+			})
+			return
+		}
+
+		cleaned := core.CleanResultText(parsed.Result, resolved, isTpl)
+		// Post-optimize @ref verification & 1-shot auto remedy
+		refCheck := core.ValidateRefs(intent, cleaned, filesSnap, corporaSnap)
+		if !refCheck.OK && !isTpl {
+			remedyMsgs := []core.ChatTurn{
+				{Role: "system", Content: sysPrompt},
+				{Role: "user", Content: userMsg},
+				{Role: "assistant", Content: res.Text},
+				{Role: "user", Content: refCheck.RemedyMessage},
+			}
+			if remRes, remErr := a.LLM.RunChat(ctx, llm.RunOptions{
+				Profile:  prof,
+				APIKey:   apiKey,
+				Messages: remedyMsgs,
+				Stream:   false,
+			}); remErr == nil {
+				remParsed := core.ParseReply(remRes.Text)
+				if remParsed.HasResult {
+					cleaned = core.CleanResultText(remParsed.Result, resolved, isTpl)
+					session.Messages = append(session.Messages,
+						core.ChatTurn{Role: "user", Content: refCheck.RemedyMessage},
+						core.ChatTurn{Role: "assistant", Content: remRes.Text},
+					)
+				}
+			}
+		}
+
+		cmdWarn := core.BuildCommandWarning(intent, cleaned, lang)
+		a.post(func() {
+			if !a.isSameEpoch(epoch) {
+				return
+			}
+			a.Session = session
+			a.ResolvedMode.Set(string(resolved))
+			a.ResultText.Set(cleaned)
+			a.ResultStale.Set(false)
+			a.ResultEdited = false
+			a.ActiveTab.Set(1)
+			a.Busy.Set(false)
+			a.StreamingDone.Set(true)
+			if res.Truncated {
+				a.SetNotice("warn", "输出达到上限被截断，建议调大 Max Tokens 或切换非推理模型")
+			} else if cmdWarn != "" {
+				a.SetNotice("warn", cmdWarn)
+			}
+			a.PersistDraft()
+		})
+	}()
+}
+
+// SubmitClarify continues the cached multi-turn conversation with user answers.
+func (a *AppState) SubmitClarify(skip bool) {
+	if a.Session == nil {
+		a.ClarifyOpen.Set(false)
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	cfg := a.Settings.Peek()
+	ov := a.Store.BuildPromptOverrides()
+	sel := a.ActivePromptSnap
+	sysPrompt := core.BuildSystemPrompt(a.StyleID.Peek(), cfg.MaxQuestions, ov, sel)
+
+	answers := a.ClarifyAnswers.Peek()
+	if skip {
+		answers = map[string]core.ClarifyAnswer{}
+	}
+	followMsg := core.BuildClarifyMessage(a.ClarifyQuestions.Peek(), answers, a.ClarifyCorrect.Peek())
+	msgs := make([]core.ChatTurn, 0, len(a.Session.Messages)+2)
+	msgs = append(msgs, core.ChatTurn{Role: "system", Content: sysPrompt})
+	msgs = append(msgs, a.Session.Messages...)
+	msgs = append(msgs, core.ChatTurn{Role: "user", Content: followMsg})
+
+	ctx, epoch := a.startRunContext()
+	a.ClarifyOpen.Set(false)
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("action.streaming"))
+	a.StreamingDone.Set(false)
+
+	isTpl := sel != nil && sel.Mode == core.PromptModeTemplate
+	resolved := core.ResolvedMode(a.ResolvedMode.Peek())
+	intent := a.IntentText.Peek()
+	lang := a.UILang.Peek()
+
+	go func() {
+		var acc strings.Builder
+		res, err := a.LLM.RunChat(ctx, llm.RunOptions{
+			Profile:  prof,
+			APIKey:   apiKey,
+			Messages: msgs,
+			Stream:   true,
+			OnDelta: func(delta string) {
+				acc.WriteString(delta)
+				if body := core.ExtractStreamResult(acc.String()); body != "" {
+					a.post(func() {
+						if a.isSameEpoch(epoch) {
+							a.ActiveTab.Set(1)
+							a.ResultText.Set(body)
+						}
+					})
+				}
+			},
+		})
+		if err != nil {
+			a.post(func() {
+				if a.isSameEpoch(epoch) {
+					a.Busy.Set(false)
+					a.StreamingDone.Set(true)
+					if !errors.Is(err, context.Canceled) {
+						a.SetNotice("error", err.Error())
+					}
+				}
+			})
+			return
+		}
+		parsed := core.ParseReply(res.Text)
+		if parsed.Mode != "" {
+			resolved = parsed.Mode
+		}
+		cleaned := core.CleanResultText(parsed.Result, resolved, isTpl)
+		cmdWarn := core.BuildCommandWarning(intent, cleaned, lang)
+		a.post(func() {
+			if !a.isSameEpoch(epoch) {
+				return
+			}
+			a.Session.Messages = append(a.Session.Messages,
+				core.ChatTurn{Role: "user", Content: followMsg},
+				core.ChatTurn{Role: "assistant", Content: res.Text},
+			)
+			a.ResolvedMode.Set(string(resolved))
+			a.ResultText.Set(cleaned)
+			a.ResultStale.Set(false)
+			a.ActiveTab.Set(1)
+			a.Busy.Set(false)
+			a.StreamingDone.Set(true)
+			if cmdWarn != "" {
+				a.SetNotice("warn", cmdWarn)
+			}
+			a.PersistDraft()
+		})
+	}()
+}
+
+// SwitchResultMode appends a prefix-cached follow-up to switch between Simple and Markdown.
+func (a *AppState) SwitchResultMode(target core.ResolvedMode) {
+	if a.Session == nil {
+		a.Mode.Set(string(target))
+		a.Optimize()
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	cfg := a.Settings.Peek()
+	ov := a.Store.BuildPromptOverrides()
+	sel := a.ActivePromptSnap
+	sysPrompt := core.BuildSystemPrompt(a.StyleID.Peek(), cfg.MaxQuestions, ov, sel)
+	followMsg := core.BuildModeSwitchMessage(target)
+
+	msgs := make([]core.ChatTurn, 0, len(a.Session.Messages)+2)
+	msgs = append(msgs, core.ChatTurn{Role: "system", Content: sysPrompt})
+	msgs = append(msgs, a.Session.Messages...)
+	msgs = append(msgs, core.ChatTurn{Role: "user", Content: followMsg})
+
+	ctx, epoch := a.startRunContext()
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("action.streaming"))
+	a.StreamingDone.Set(false)
+	isTpl := sel != nil && sel.Mode == core.PromptModeTemplate
+
+	go func() {
+		var acc strings.Builder
+		res, err := a.LLM.RunChat(ctx, llm.RunOptions{
+			Profile:  prof,
+			APIKey:   apiKey,
+			Messages: msgs,
+			Stream:   true,
+			OnDelta: func(delta string) {
+				acc.WriteString(delta)
+				if body := core.ExtractStreamResult(acc.String()); body != "" {
+					a.post(func() {
+						if a.isSameEpoch(epoch) {
+							a.ResultText.Set(body)
+						}
+					})
+				}
+			},
+		})
+		if err != nil {
+			a.post(func() {
+				if a.isSameEpoch(epoch) {
+					a.Busy.Set(false)
+					a.StreamingDone.Set(true)
+					if !errors.Is(err, context.Canceled) {
+						a.SetNotice("error", err.Error())
+					}
+				}
+			})
+			return
+		}
+		parsed := core.ParseReply(res.Text)
+		cleaned := core.CleanResultText(parsed.Result, target, isTpl)
+		a.post(func() {
+			if !a.isSameEpoch(epoch) {
+				return
+			}
+			a.Session.Messages = append(a.Session.Messages,
+				core.ChatTurn{Role: "user", Content: followMsg},
+				core.ChatTurn{Role: "assistant", Content: res.Text},
+			)
+			a.ResolvedMode.Set(string(target))
+			a.ResultText.Set(cleaned)
+			a.ResultStale.Set(false)
+			a.Busy.Set(false)
+			a.StreamingDone.Set(true)
+			a.PersistDraft()
+		})
+	}()
+}
+
+// RunTextTransform executes Tidy / PolishExpression / Translate with protected-token confirmation.
+func (a *AppState) RunTextTransform(action string) {
+	source := strings.TrimSpace(a.IntentText.Peek())
+	if source == "" {
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	cfg := a.Settings.Peek()
+	ov := a.Store.BuildPromptOverrides()
+
+	var msgs []core.ChatTurn
+	switch action {
+	case "tidy":
+		msgs = core.BuildTidyMessages(source, ov, a.StyleID.Peek(), cfg.TidyUseStyleSamples)
+	case "expression":
+		msgs = core.BuildExpressionMessages(source, ov)
+	case "translate":
+		msgs = core.BuildTranslateMessages(source, cfg.TranslationTarget, ov)
+	default:
+		return
+	}
+
+	ctx, epoch := a.startRunContext()
+	a.ClearNotice()
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("action.working"))
+
+	go func() {
+		res, err := a.LLM.RunChat(ctx, llm.RunOptions{
+			Profile:  prof,
+			APIKey:   apiKey,
+			Messages: msgs,
+			Stream:   false,
+		})
+		if err != nil {
+			a.post(func() {
+				if a.isSameEpoch(epoch) {
+					a.Busy.Set(false)
+					if !errors.Is(err, context.Canceled) {
+						a.SetNotice("error", err.Error())
+					}
+				}
+			})
+			return
+		}
+
+		out := core.StripOuterCodeFence(res.Text)
+		if action == "tidy" {
+			out = core.StripMarkdown(core.StripPreamble(out))
+		}
+		issues := core.FindProtectedTokenIssues(source, out)
+
+		a.post(func() {
+			if !a.isSameEpoch(epoch) {
+				return
+			}
+			a.Busy.Set(false)
+			if len(issues) > 0 {
+				a.PendingReplace.Set(&PendingProtectedReplace{Action: action, Result: out, Issues: issues})
+				a.ShowProtectedDlg.Set(true)
+				return
+			}
+			a.ApplyTransformedText(out)
+		})
+	}()
+}
+
+func (a *AppState) ApplyTransformedText(text string) {
+	a.ShowProtectedDlg.Set(false)
+	a.PendingReplace.Set(nil)
+	a.IntentText.Set(text)
+	a.ActiveTab.Set(0)
+	a.MarkResultStaleIfNeeded()
+	a.PersistDraft()
+}
+
+// ---------- AI Title Helpers ----------
+
+func (a *AppState) GenerateCorpusTitle() {
+	content := strings.TrimSpace(a.CorpusContent.Peek())
+	if content == "" {
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	ov := a.Store.BuildPromptOverrides()
+	msgs := core.BuildTitleMessages(content, ov)
+	go func() {
+		res, err := a.LLM.RunChat(context.Background(), llm.RunOptions{
+			Profile:   prof,
+			APIKey:    apiKey,
+			Messages:  msgs,
+			Stream:    false,
+			MaxTokens: 128,
+		})
+		if err != nil {
+			a.post(func() { a.SetNotice("error", err.Error()) })
+			return
+		}
+		title := strings.Trim(strings.TrimSpace(res.Text), `"'「」『』。.`)
+		a.post(func() { a.CorpusTitle.Set(title) })
+	}()
+}
+
+func (a *AppState) GeneratePromptLibTitle() {
+	content := strings.TrimSpace(a.PromptLibContent.Peek())
+	if content == "" {
+		return
+	}
+	prof, apiKey, ok := a.currentLLMProfile()
+	if !ok {
+		return
+	}
+	msgs := core.BuildPromptTitleMessages(content)
+	go func() {
+		res, err := a.LLM.RunChat(context.Background(), llm.RunOptions{
+			Profile:   prof,
+			APIKey:    apiKey,
+			Messages:  msgs,
+			Stream:    false,
+			MaxTokens: 128,
+		})
+		if err != nil {
+			a.post(func() { a.SetNotice("error", err.Error()) })
+			return
+		}
+		title := strings.Trim(strings.TrimSpace(res.Text), `"'「」『』。.`)
+		a.post(func() { a.PromptLibTitle.Set(title) })
+	}()
+}
+
+// ---------- Voice Recording & Audio File Transcription ----------
+
+func (a *AppState) currentSpeechConfig() (store.SpeechSettings, string, bool) {
+	cfg := a.Settings.Peek().Speech
+	if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		a.SetNotice("warn", a.TPeek("settings.needSpeech"))
+		return cfg, "", false
+	}
+	key, err := a.Store.Secrets().Get(store.SpeechSecretKey)
+	if err != nil || strings.TrimSpace(key) == "" {
+		a.SetNotice("warn", a.TPeek("settings.needSpeech"))
+		return cfg, "", false
+	}
+	return cfg, key, true
+}
+
+func (a *AppState) ToggleRecord() {
+	if a.Rec.Active() {
+		a.StopAndTranscribeMic()
+		return
+	}
+	if _, _, ok := a.currentSpeechConfig(); !ok {
+		return
+	}
+	a.ClearNotice()
+	err := a.Rec.Start(
+		func(lv float32) {
+			a.post(func() { a.RecordLevel.Set(lv) })
+		},
+		func(err error) {
+			a.post(func() {
+				a.Recording.Set(false)
+				a.SetNotice("error", err.Error())
+			})
+		},
+	)
+	if err != nil {
+		a.SetNotice("error", err.Error())
+		return
+	}
+	a.Recording.Set(true)
+}
+
+func (a *AppState) StopAndTranscribeMic() {
+	wavBytes, dur, err := a.Rec.Stop()
+	a.Recording.Set(false)
+	a.RecordLevel.Set(0)
+	if err != nil {
+		a.SetNotice("error", err.Error())
+		return
+	}
+	if dur.Seconds() < core.MinRecordSeconds || len(wavBytes) == 0 {
+		return
+	}
+	cfg, key, ok := a.currentSpeechConfig()
+	if !ok {
+		return
+	}
+	a.Busy.Set(true)
+	a.BusyStatus.Set(a.TPeek("audio.transcribing"))
+	go func() {
+		text, err := a.Speech.Transcribe(context.Background(), wavBytes, cfg, key, "audio/wav", "audio.wav")
+		a.post(func() {
+			a.Busy.Set(false)
+			a.BusyStatus.Set("")
+			if err != nil {
+				a.SetNotice("error", err.Error())
+				return
+			}
+			if text == "" {
+				a.SetNotice("info", "没有识别到语音")
+				return
+			}
+			a.AppendIntentText(text)
+		})
+	}()
+}
+
+func (a *AppState) OpenAudioTranscribe(fileID string) {
+	a.AudioFileID.Set(fileID)
+	a.AudioResult.Set("")
+	a.AudioBusy.Set(false)
+	a.ShowAudioModal.Set(true)
+}
+
+func (a *AppState) StartAudioFileTranscribe() {
+	fid := a.AudioFileID.Peek()
+	var targetFile *core.FileResource
+	for _, f := range a.Files.Peek() {
+		if f.ID == fid {
+			cp := f
+			targetFile = &cp
+			break
+		}
+	}
+	if targetFile == nil {
+		return
+	}
+	cfg, key, ok := a.currentSpeechConfig()
+	if !ok {
+		return
+	}
+	a.AudioBusy.Set(true)
+	go func() {
+		text, err := a.Speech.TranscribeFile(context.Background(), targetFile.Path, cfg, key)
+		a.post(func() {
+			a.AudioBusy.Set(false)
+			if err != nil {
+				a.SetNotice("error", err.Error())
+				return
+			}
+			a.AudioResult.Set(text)
+		})
+	}()
+}
+
+// ---------- Prompt Library ----------
+
+func (a *AppState) OpenPromptLibrary() {
+	pl := a.Store.LoadPromptLibrary()
+	a.PromptLibItems.Set(pl.Items)
+	a.PromptLibSearch.Set("")
+	if len(pl.Items) > 0 && a.PromptLibEditID.Peek() == "" {
+		a.SelectPromptLibItem(pl.Items[0].ID)
+	}
+	a.ShowPromptLib.Set(true)
+}
+
+func (a *AppState) SelectPromptLibItem(id string) {
+	for _, it := range a.PromptLibItems.Peek() {
+		if it.ID == id {
+			a.PromptLibEditID.Set(it.ID)
+			a.PromptLibTitle.Set(it.Title)
+			a.PromptLibContent.Set(it.Content)
+			return
+		}
+	}
+}
+
+func (a *AppState) NewPromptLibItem() {
+	id := fmt.Sprintf("pl_%d", time.Now().UnixMilli())
+	now := time.Now().UnixMilli()
+	item := core.PromptLibraryItem{
+		ID:          id,
+		Title:       "",
+		Content:     "",
+		TitleSource: core.TitleSourceNone,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	items := append([]core.PromptLibraryItem{item}, a.PromptLibItems.Peek()...)
+	a.PromptLibItems.Set(items)
+	a.PromptLibEditID.Set(id)
+	a.PromptLibTitle.Set("")
+	a.PromptLibContent.Set("")
+}
+
+func (a *AppState) SavePromptLibItem() {
+	id := a.PromptLibEditID.Peek()
+	if id == "" {
+		return
+	}
+	title := core.NormalizePromptTitle(a.PromptLibTitle.Peek())
+	content := a.PromptLibContent.Peek()
+	items := append([]core.PromptLibraryItem(nil), a.PromptLibItems.Peek()...)
+	for i := range items {
+		if items[i].ID == id {
+			items[i].Title = title
+			items[i].Content = content
+			items[i].TitleSource = core.TitleSourceUser
+			items[i].UpdatedAt = time.Now().UnixMilli()
+			break
+		}
+	}
+	a.PromptLibItems.Set(items)
+	_ = a.Store.SavePromptLibrary(store.PromptLibraryFile{Version: 1, Items: items})
+}
+
+func (a *AppState) DeletePromptLibItem(id string) {
+	items := a.PromptLibItems.Peek()
+	next := make([]core.PromptLibraryItem, 0, len(items))
+	for _, it := range items {
+		if it.ID != id {
+			next = append(next, it)
+		}
+	}
+	a.PromptLibItems.Set(next)
+	_ = a.Store.SavePromptLibrary(store.PromptLibraryFile{Version: 1, Items: next})
+	if len(next) > 0 {
+		a.SelectPromptLibItem(next[0].ID)
+	} else {
+		a.PromptLibEditID.Set("")
+		a.PromptLibTitle.Set("")
+		a.PromptLibContent.Set("")
+	}
+}
+
+func (a *AppState) UsePromptLibItem(mode core.PromptUsageMode) {
+	a.SavePromptLibItem()
+	id := a.PromptLibEditID.Peek()
+	for _, it := range a.PromptLibItems.Peek() {
+		if it.ID == id {
+			sel := &core.PromptSelection{
+				ID:      it.ID,
+				Title:   core.NormalizePromptTitle(it.Title),
+				Content: it.Content,
+				Mode:    mode,
+			}
+			a.PromptSelection.Set(sel)
+			a.ShowPromptLib.Set(false)
+			a.PersistDraft()
+			return
+		}
+	}
+}
+
+// ---------- Settings Management ----------
+
+func (a *AppState) OpenSettings(tab int) {
+	a.SettingsTab.Set(tab)
+	a.HistorySnaps.Set(a.Store.ListSnapshots(a.Settings.Peek().SnapshotRetentionMinutes))
+	a.StyleItems.Set(a.Store.LoadStyles().Items)
+	a.loadSelectedStyleForm(a.SelectedStyleID.Peek())
+	a.ShowSettings.Set(true)
+}
+
+func (a *AppState) loadSelectedProfileForm(pf store.ProfilesFile) {
+	var p *store.ModelProfile
+	if pf.CurrentID != nil {
+		for i := range pf.Profiles {
+			if pf.Profiles[i].ID == *pf.CurrentID {
+				p = &pf.Profiles[i]
+				break
+			}
+		}
+	}
+	if p == nil && len(pf.Profiles) > 0 {
+		p = &pf.Profiles[0]
+	}
+	if p == nil {
+		a.SelectedProfID.Set("")
+		a.ProfName.Set("DeepSeek")
+		a.ProfFormat.Set(string(core.FormatOpenAI))
+		a.ProfBaseURL.Set("https://api.deepseek.com/v1")
+		a.ProfModel.Set("deepseek-chat")
+		a.ProfAPIKey.Set("")
+		a.ProfHasKey.Set(false)
+		return
+	}
+	a.SelectedProfID.Set(p.ID)
+	a.ProfName.Set(p.Name)
+	a.ProfFormat.Set(string(p.Format))
+	a.ProfBaseURL.Set(p.BaseURL)
+	a.ProfModel.Set(p.Model)
+	a.ProfAPIKey.Set("")
+	a.ProfHasKey.Set(a.Store.Secrets().Has(p.ID))
+}
+
+func (a *AppState) SelectProfile(id string) {
+	pf := a.Store.LoadProfiles()
+	pf.CurrentID = &id
+	_ = a.Store.SaveProfiles(pf)
+	a.Profiles.Set(pf.Profiles)
+	a.loadSelectedProfileForm(pf)
+	a.ProfTestMsg.Set("")
+}
+
+func (a *AppState) NewProfile() {
+	id := fmt.Sprintf("prof_%d", time.Now().UnixMilli())
+	a.SelectedProfID.Set(id)
+	a.ProfName.Set("New Model")
+	a.ProfFormat.Set(string(core.FormatOpenAI))
+	a.ProfBaseURL.Set("")
+	a.ProfModel.Set("")
+	a.ProfAPIKey.Set("")
+	a.ProfHasKey.Set(false)
+	a.ProfTestMsg.Set("")
+}
+
+func (a *AppState) SaveCurrentProfileForm() {
+	id := a.SelectedProfID.Peek()
+	if id == "" {
+		id = fmt.Sprintf("prof_%d", time.Now().UnixMilli())
+		a.SelectedProfID.Set(id)
+	}
+	prof := store.DefaultProfile(id, strings.TrimSpace(a.ProfName.Peek()))
+	if prof.Name == "" {
+		prof.Name = "Model"
+	}
+	prof.Format = core.APIFormat(a.ProfFormat.Peek())
+	prof.BaseURL = strings.TrimSpace(a.ProfBaseURL.Peek())
+	prof.Model = strings.TrimSpace(a.ProfModel.Peek())
+
+	pf, err := a.Store.SaveProfile(prof)
+	if err != nil {
+		a.ProfTestMsg.Set(err.Error())
+		return
+	}
+	pf.CurrentID = &id
+	_ = a.Store.SaveProfiles(pf)
+	a.Profiles.Set(pf.Profiles)
+
+	if key := strings.TrimSpace(a.ProfAPIKey.Peek()); key != "" {
+		if err := a.Store.Secrets().Set(id, key); err != nil {
+			a.ProfTestMsg.Set(err.Error())
+			return
+		}
+		a.ProfAPIKey.Set("")
+		a.ProfHasKey.Set(true)
+	}
+	a.ProfTestMsg.Set("已保存 / Saved")
+}
+
+func (a *AppState) DeleteSelectedProfile() {
+	id := a.SelectedProfID.Peek()
+	if id == "" {
+		return
+	}
+	pf, _ := a.Store.DeleteProfile(id)
+	a.Profiles.Set(pf.Profiles)
+	a.loadSelectedProfileForm(pf)
+}
+
+func (a *AppState) TestCurrentProfile() {
+	a.SaveCurrentProfileForm()
+	prof, key, ok := a.currentLLMProfile()
+	if !ok {
+		a.ProfTestMsg.Set(a.TPeek("settings.needModel"))
+		return
+	}
+	a.ProfTestMsg.Set("测试中… / Testing…")
+	go func() {
+		dur, _, err := a.LLM.TestConnection(context.Background(), prof, key)
+		a.post(func() {
+			if err != nil {
+				a.ProfTestMsg.Set("失败: " + err.Error())
+			} else {
+				a.ProfTestMsg.Set(fmt.Sprintf("连接成功 (%d ms)", dur.Milliseconds()))
+			}
+		})
+	}()
+}
+
+func (a *AppState) SaveSpeechForm() {
+	cfg := a.Settings.Peek()
+	cfg.Speech.Preset = a.SpeechPreset.Peek()
+	cfg.Speech.BaseURL = strings.TrimSpace(a.SpeechBaseURL.Peek())
+	cfg.Speech.Model = strings.TrimSpace(a.SpeechModel.Peek())
+	cfg.Speech.APIType = a.SpeechAPIType.Peek()
+	cfg.Speech.Language = a.SpeechLang.Peek()
+	a.Settings.Set(cfg)
+	_ = a.Store.SaveSettings(cfg)
+
+	if key := strings.TrimSpace(a.SpeechAPIKey.Peek()); key != "" {
+		if err := a.Store.Secrets().Set(store.SpeechSecretKey, key); err == nil {
+			a.SpeechAPIKey.Set("")
+			a.SpeechHasKey.Set(true)
+		}
+	}
+	a.SetNotice("info", "语音设置已保存 / Speech settings saved")
+}
+
+func (a *AppState) ApplySpeechPreset(presetID string) {
+	a.SpeechPreset.Set(presetID)
+	for _, p := range core.SpeechPresets {
+		if p.ID == presetID && p.ID != "custom" {
+			a.SpeechBaseURL.Set(p.BaseURL)
+			a.SpeechModel.Set(p.Model)
+			a.SpeechAPIType.Set(p.APIType)
+			return
+		}
+	}
+}
+
+func (a *AppState) ApplyGeneralSettings() {
+	cfg := a.Settings.Peek()
+	cfg.UILanguage = a.UILang.Peek()
+	cfg.Theme = a.ThemeChoice.Peek()
+	cfg.Shortcut = strings.TrimSpace(a.ShortcutInput.Peek())
+	cfg.TranslationTarget = core.SanitizeTranslationTarget(a.TransTargetInput.Peek())
+	cfg.AutoLaunch = a.AutoLaunchSig.Peek()
+	cfg.AlwaysOnTop = a.AlwaysOnTop.Peek()
+	cfg.ShowTokenUsage = a.ShowTokenSig.Peek()
+	cfg.CorpusInfo = a.CorpusInfoChoice.Peek()
+	var mq int
+	if _, err := fmt.Sscanf(a.MaxQuestionsStr.Peek(), "%d", &mq); err == nil && mq >= 0 && mq <= 5 {
+		cfg.MaxQuestions = mq
+	}
+	a.Settings.Set(cfg)
+	_ = a.Store.SaveSettings(cfg)
+
+	switch cfg.Theme {
+	case "dark":
+		a.DarkMode.Set(true)
+	case "light":
+		a.DarkMode.Set(false)
+	default:
+		if a.Host != nil {
+			a.DarkMode.Set(a.Host.SystemDark())
+		}
+	}
+	if a.Host != nil {
+		a.Host.SetAlwaysOnTop(cfg.AlwaysOnTop)
+		_ = a.Host.SetOpenAtLogin(cfg.AutoLaunch)
+		if cfg.Shortcut != "" {
+			_ = a.Host.RegisterShortcut(cfg.Shortcut)
+		}
+		a.Host.RefreshTrayLanguage(cfg.UILanguage)
+	}
+}
+
+func (a *AppState) loadSelectedStyleForm(id string) {
+	a.SelectedStyleID.Set(id)
+	for _, it := range a.StyleItems.Peek() {
+		if it.ID == id {
+			a.StyleEditText.Set(it.Text)
+			return
+		}
+	}
+}
+
+func (a *AppState) SaveSelectedStyleEdit() {
+	id := a.SelectedStyleID.Peek()
+	if id == "protocol" {
+		return
+	}
+	items := append([]store.StyleItem(nil), a.StyleItems.Peek()...)
+	for i := range items {
+		if items[i].ID == id {
+			items[i].Text = a.StyleEditText.Peek()
+			if items[i].Builtin {
+				items[i].Edited = true
+			}
+			break
+		}
+	}
+	a.StyleItems.Set(items)
+	_ = a.Store.SaveStyles(store.StylesFile{Items: items})
+}
+
+func (a *AppState) ResetSelectedStyle() {
+	id := a.SelectedStyleID.Peek()
+	items := append([]store.StyleItem(nil), a.StyleItems.Peek()...)
+	for i := range items {
+		if items[i].ID == id && items[i].Builtin {
+			if txt, ok := core.BuiltinBlocks[id]; ok {
+				items[i].Text = txt
+			} else if txt, ok := core.BuiltinTemplates[id]; ok {
+				items[i].Text = txt
+			} else if st, ok := core.FindBuiltinStyle(id); ok {
+				items[i].Text = st.Text
+			} else if id == "extra" {
+				items[i].Text = ""
+			}
+			items[i].Edited = false
+			items[i].BuiltinVersion = core.BuiltinVersions[id]
+			a.StyleEditText.Set(items[i].Text)
+			break
+		}
+	}
+	a.StyleItems.Set(items)
+	_ = a.Store.SaveStyles(store.StylesFile{Items: items})
+}
+
+func (a *AppState) ImportFromElectron() {
+	dir := store.DetectElectronDataDir()
+	if dir == "" {
+		a.SetNotice("warn", a.TPeek("settings.noElectronData"))
+		return
+	}
+	n, err := a.Store.ImportFromElectron(dir)
+	if err != nil || n == 0 {
+		a.SetNotice("warn", a.TPeek("settings.noElectronData"))
+		return
+	}
+	cfg := a.Store.LoadSettings()
+	a.Settings.Set(cfg)
+	a.UILang.Set(cfg.UILanguage)
+	a.ThemeChoice.Set(cfg.Theme)
+	a.ShortcutInput.Set(cfg.Shortcut)
+	a.TransTargetInput.Set(cfg.TranslationTarget)
+	a.SpeechPreset.Set(cfg.Speech.Preset)
+	a.SpeechBaseURL.Set(cfg.Speech.BaseURL)
+	a.SpeechModel.Set(cfg.Speech.Model)
+	a.SpeechAPIType.Set(cfg.Speech.APIType)
+	a.SpeechLang.Set(cfg.Speech.Language)
+
+	pf := a.Store.LoadProfiles()
+	a.Profiles.Set(pf.Profiles)
+	a.loadSelectedProfileForm(pf)
+	a.PromptLibItems.Set(a.Store.LoadPromptLibrary().Items)
+	a.StyleItems.Set(a.Store.LoadStyles().Items)
+	a.loadDraftIntoSignals(a.Store.LoadCurrentDraft())
+	a.SetNotice("info", a.TPeek("settings.importedOk"))
+}

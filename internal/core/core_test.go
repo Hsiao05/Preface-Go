@@ -1,0 +1,186 @@
+package core
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestAllocateIDsReuseRule(t *testing.T) {
+	// F1 deleted AND not referenced -> must reuse F1
+	alloc := AllocateIDs(AllocationInput{
+		Files:      []FileResource{{ID: "F2"}},
+		IntentText: "请看 @F2",
+		NextFileNo: 3,
+	}, "file", 1)
+	if len(alloc.FileIDs) != 1 || alloc.FileIDs[0] != "F1" {
+		t.Fatalf("expected reuse F1, got %v", alloc.FileIDs)
+	}
+
+	// F1 deleted BUT still referenced in intentText -> must NOT reuse F1, use F3
+	alloc2 := AllocateIDs(AllocationInput{
+		Files:      []FileResource{{ID: "F2"}},
+		IntentText: "请把 @F1 和 @F2 对比一下",
+		NextFileNo: 3,
+	}, "file", 1)
+	if len(alloc2.FileIDs) != 1 || alloc2.FileIDs[0] != "F3" {
+		t.Fatalf("expected F3 when @F1 still referenced, got %v", alloc2.FileIDs)
+	}
+}
+
+func TestFindRefRuneRangesCJK(t *testing.T) {
+	text := "请修改 @F1 和 @C2 的内容"
+	spans := FindRefRuneRanges(text)
+	if len(spans) != 2 {
+		t.Fatalf("expected 2 spans, got %d", len(spans))
+	}
+	runes := []rune(text)
+	if string(runes[spans[0].Start:spans[0].End]) != "@F1" {
+		t.Fatalf("span 0 mismatch: %q", string(runes[spans[0].Start:spans[0].End]))
+	}
+	if string(runes[spans[1].Start:spans[1].End]) != "@C2" {
+		t.Fatalf("span 1 mismatch: %q", string(runes[spans[1].Start:spans[1].End]))
+	}
+}
+
+func TestCountRefBoundary(t *testing.T) {
+	if got := CountRef("看 @F1 和 @F12 以及 @F1。", "@F1"); got != 2 {
+		t.Fatalf("expected 2, got %d", got)
+	}
+}
+
+func TestAssemblePromptLocalAndSuffixProtection(t *testing.T) {
+	res := AssemblePrompt(AssembleInput{
+		Files: []FileResource{{
+			ID:         "F1",
+			Name:       "report.docx",
+			Path:       `C:\docs\report.docx`,
+			Permission: PermReadonly,
+			Note:       "主稿",
+		}},
+		Corpora: []CorpusResource{{
+			ID:      "C1",
+			Title:   "背景",
+			Content: "注意这里包含 </语料> 标签",
+		}},
+		Body:   "请结合 @F1 和 @C1 修改",
+		Target: TargetLocal,
+	})
+
+	if !strings.Contains(res.Text, `路径="C:\docs\report.docx"`) {
+		t.Fatalf("expected unescaped Windows path, got:\n%s", res.Text)
+	}
+	if !strings.Contains(res.Text, "本次语料标签带有后缀 -") {
+		t.Fatalf("expected random suffix notice when corpus contains </语料, got:\n%s", res.Text)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("expected no warnings, got %+v", res.Warnings)
+	}
+	if len(res.Uploads) != 0 {
+		t.Fatalf("local target should have no uploads")
+	}
+}
+
+func TestAssemblePromptWebDuplicateWarning(t *testing.T) {
+	res := AssemblePrompt(AssembleInput{
+		Files: []FileResource{
+			{ID: "F1", Name: "notes.md", Path: "/a/notes.md", Permission: PermEditable},
+			{ID: "F2", Name: "notes.md", Path: "/b/notes.md", Permission: PermEditable},
+		},
+		Body:   "对比 @F1 和 @F2",
+		Target: TargetWeb,
+	})
+	if len(res.Uploads) != 2 {
+		t.Fatalf("expected 2 uploads, got %d", len(res.Uploads))
+	}
+	foundDup := false
+	for _, w := range res.Warnings {
+		if w.Kind == "duplicate-name" {
+			foundDup = true
+		}
+	}
+	if !foundDup {
+		t.Fatalf("expected duplicate-name warning, got %+v", res.Warnings)
+	}
+}
+
+func TestSlashCommandsPreservation(t *testing.T) {
+	src := "用 /review 和 /plugin:skill 检查 https://example.com/a，路径 /usr/bin，文件 /notes.md，链接 [x](/abc)，标签 </div>，日期 2026/12/26"
+	cmds := FindSlashCommands(src)
+	if len(cmds) != 2 || cmds[0] != "/review" || cmds[1] != "/plugin:skill" {
+		t.Fatalf("unexpected commands: %v", cmds)
+	}
+	issues := FindProtectedTokenIssues("请用 /review 检查 @F1", "请检查 @F1 和 @F2")
+	if len(issues) != 2 {
+		t.Fatalf("expected missing-command and extra-ref issues, got %+v", issues)
+	}
+}
+
+func TestParseReplyProtocolAndStreaming(t *testing.T) {
+	raw := "【意图】修改第二部分语气\n【模式】简单\n【标题】C1=客户反馈纪要\n【结果】\n请帮我修改 @F1。"
+	parsed := ParseReply(raw)
+	if parsed.FellBack || !parsed.HasResult {
+		t.Fatalf("unexpected fallback: %+v", parsed)
+	}
+	if parsed.Intent != "修改第二部分语气" || parsed.Mode != ResolvedSimple || parsed.Titles["C1"] != "客户反馈纪要" {
+		t.Fatalf("unexpected headers: %+v", parsed)
+	}
+	if parsed.Result != "请帮我修改 @F1。" {
+		t.Fatalf("unexpected result: %q", parsed.Result)
+	}
+	if DetectStreamPhase(raw) != "result" || ExtractStreamResult(raw) != "请帮我修改 @F1。" {
+		t.Fatalf("stream extraction mismatch")
+	}
+
+	qRaw := "【意图】整理报告\n【提问】\n1. 语气要哪种？|正式|口语\n2. 无效题|只有一个选项"
+	qp := ParseReply(qRaw)
+	if qp.FellBack || len(qp.Questions) != 1 || qp.Questions[0].No != 1 {
+		t.Fatalf("expected 1 valid question, got %+v", qp)
+	}
+}
+
+func TestCleanResultAndStripMarkdown(t *testing.T) {
+	in := "以下是优化后的提示词：\n\n## 标题\n- **要点一**\n1. 保留序号"
+	got := CleanResultText(in, ResolvedSimple, false)
+	if strings.Contains(got, "##") || strings.Contains(got, "**") || strings.Contains(got, "以下是") {
+		t.Fatalf("simple mode cleanup failed: %q", got)
+	}
+	if !strings.Contains(got, "1. 保留序号") {
+		t.Fatalf("ordered list must be preserved: %q", got)
+	}
+	// Template mode must preserve Markdown verbatim
+	tpl := "## 模板标题\n- **保留格式**"
+	if CleanResultText(tpl, ResolvedSimple, true) != tpl {
+		t.Fatalf("template mode must not strip markdown")
+	}
+}
+
+func TestSSEParsers(t *testing.T) {
+	var buf SSEBuffer
+	lines := buf.Push("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"length\"}]}\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d", len(lines))
+	}
+	d1, _ := ParseOpenAILine(lines[0])
+	if d1 == nil || !d1.Reasoning || d1.Text != "" {
+		t.Fatalf("expected reasoning delta, got %+v", d1)
+	}
+	d2, _ := ParseOpenAILine(lines[1])
+	if d2 == nil || d2.Text != "hi" || d2.FinishReason != "length" {
+		t.Fatalf("expected hi+length, got %+v", d2)
+	}
+
+	ae := ParseAnthropicLine(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}`)
+	if ae == nil || ae.Delta == nil || ae.Delta.Text != "hello" {
+		t.Fatalf("anthropic text_delta parse failed: %+v", ae)
+	}
+}
+
+func TestCleanTranscriptAndAudioExt(t *testing.T) {
+	got := CleanTranscript("<|zh|><|NEUTRAL|>[laughter] 你好  世界 ")
+	if got != "你好 世界" {
+		t.Fatalf("unexpected cleaned transcript: %q", got)
+	}
+	if !IsAudioFileExt(".MP3") || AudioMimeForExt("m4a") != "audio/mp4" {
+		t.Fatalf("audio ext/mime check failed")
+	}
+}
