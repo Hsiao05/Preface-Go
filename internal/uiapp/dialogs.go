@@ -121,14 +121,28 @@ func keyEventToAccelerator(ev ui.KeyEvent) (string, bool) {
 	return strings.Join(append(mods, keyName), "+"), true
 }
 
-// modalPanelStyle returns fully REACTIVE Fluent modal styling + crisp GPU enter/exit animation.
+// modalPanelStyle returns fully REACTIVE Fluent modal styling that adapts smoothly
+// to small windows and high UI zoom levels so dialogs never clip off-screen.
 // Never pass a static a.DarkMode.Get() boolean here, or open dialogs stay stuck on the old theme!
 func (a *AppState) modalPanelStyle(width float32) s.Attr {
+	winSize := ui.Current().Size()
 	return s.Of(
-		s.Width(width),
-		s.MaxHeight(640),
-		s.Padding(18),
-		s.Gap(12),
+		s.Width(func() float32 {
+			sz := winSize.Get()
+			avail := max(float32(280), sz.Width-24)
+			return min(width, avail)
+		}),
+		s.MaxHeight(func() float32 {
+			sz := winSize.Get()
+			return min(float32(640), max(float32(240), sz.Height-24))
+		}),
+		s.Padding(func() float32 {
+			if winSize.Get().Width < 560 {
+				return 12
+			}
+			return 18
+		}),
+		s.Gap(10),
 		s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CardRadius }),
 		s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).CardBg }),
 		s.BorderWidth(1),
@@ -341,9 +355,19 @@ func (a *AppState) promptLibraryDialogView() {
 				return out
 			}, nil)
 
-			ui.Row().Style(s.Width(s.Fill), s.Height(360), s.Gap(12)).Children(func() {
+			winSize := ui.Current().Size()
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Height(func() float32 { return min(float32(360), max(float32(180), winSize.Get().Height-170)) }),
+				s.Gap(10),
+			).Children(func() {
 				ui.ScrollView().Style(
-					s.Width(220),
+					s.Width(func() float32 {
+						if winSize.Get().Width < 600 {
+							return 145
+						}
+						return 210
+					}),
 					s.Height(s.Fill),
 					s.BorderWidth(1),
 					s.BorderColor(s.Palette.Border),
@@ -373,7 +397,7 @@ func (a *AppState) promptLibraryDialogView() {
 					})
 				})
 
-				ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						ui.TextInput(a.PromptLibTitle).Placeholder(func() string { return a.T("plib.name") }).Style(s.Grow(1))
 						fluentOutlineBtn("PromptLibAITitle", iconSparkle16, func() string { return a.T("plib.aiTitle") }, func() {
@@ -526,8 +550,15 @@ func (a *AppState) uploadListDialogView() {
 
 func (a *AppState) settingsDialogView() {
 	ui.Dialog(a.ShowSettings, func(panel ui.Element) {
-		panel.Style(a.modalPanelStyle(780))
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		winSize := ui.Current().Size()
+		panel.Style(
+			a.modalPanelStyle(780),
+			s.Height(func() float32 {
+				sz := winSize.Get()
+				return min(float32(580), max(float32(260), sz.Height-24))
+			}),
+		)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Gap(10)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					ui.Icon(iconSettings).Style(s.Size(18, 18), s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }))
@@ -559,7 +590,7 @@ func (a *AppState) settingsDialogView() {
 				}
 			})
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.Height(420)).Children(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				isTab := func(i int) *ui.Memo[bool] {
 					return ui.NewMemo(func() bool { return a.SettingsTab.Get() == i })
 				}
@@ -605,10 +636,18 @@ func (a *AppState) settingsGeneralTab() {
 	transOptions = append(transOptions, "__custom")
 	isCustomTrans := ui.NewMemo(func() bool { return a.TransPresetSig.Get() == "__custom" })
 
+	winSize := ui.Current().Size()
+	labelW := func() float32 {
+		if winSize.Get().Width < 560 {
+			return 120
+		}
+		return 165
+	}
+
 	ui.Column().Style(s.Width(s.Fill), s.Gap(11), s.Padding(6)).Children(func() {
 		// UI Language
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.language") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.language") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.UILang, []string{"zh", "en"}, func(v string) string {
 				if v == "en" {
 					return "English"
@@ -619,8 +658,8 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// Appearance Theme
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.theme") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.theme") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.ThemeChoice, []string{"system", "light", "dark"}, func(v string) string {
 				return a.T("settings.theme." + v)
 			})
@@ -628,8 +667,8 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// Tray / Menu Bar Icon Style (Color / Black / White)
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.trayIcon") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.trayIcon") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.TrayIconStyleSig, []string{"color", "black", "white"}, func(v string) string {
 				return a.T("settings.trayIcon." + v)
 			}).Label("TrayIconStyleSelect")
@@ -637,12 +676,13 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// Interactive Global Shortcut Recorder (no manual typing!)
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.shortcut") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.shortcut") }).Style(s.Width(labelW), s.FontSize(13))
 			recBox := ui.Row().Label("ShortcutRecorder").Focusable().Tooltip(func() string {
 				return a.T("settings.shortcutRecordHint")
 			}).Style(
 				s.Grow(1),
+				s.MinWidth(160),
 				s.PaddingX(10),
 				s.PaddingY(6),
 				s.Gap(8),
@@ -713,8 +753,8 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// UI Zoom (0.7 - 1.5, matching Electron Preface)
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.zoom") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.zoom") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				fluentOutlineBtn("ZoomOut", iconZoomOut16, nil, func() { a.ChangeZoom(-0.1) }).Style(s.Padding(5))
 				ui.Text(func() string {
@@ -726,20 +766,22 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// System Font Family selector
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.font") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.font") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.FontFamilySig, a.SystemFonts, func(f string) string {
 				if f == "" {
 					return a.T("settings.fontSystem")
 				}
 				return f
-			}).Label("FontFamilySelect").Style(s.MaxWidth(280))
+			}).Label("FontFamilySelect").Style(s.MaxWidth(func() float32 {
+				return max(float32(160), min(float32(280), winSize.Get().Width-220))
+			}))
 			a.resetDefaultBtn("ResetFont", fontModified, func() { a.ResetSettingField("fontFamily") })
 		})
 
 		// Font Size control (11 - 22 px)
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.fontSize") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.fontSize") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				fluentOutlineBtn("FontSizeDown", nil, func() string { return "−" }, func() { a.ChangeFontSize(-0.5) }).Style(s.PaddingX(9), s.PaddingY(3))
 				ui.Text(func() string {
@@ -752,8 +794,8 @@ func (a *AppState) settingsGeneralTab() {
 
 		// Translation Target Language (Electron-style dropdown + Custom Language input)
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.T("settings.transTarget") }).Style(s.Width(170), s.FontSize(13))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text(func() string { return a.T("settings.transTarget") }).Style(s.Width(labelW), s.FontSize(13))
 				ui.SelectNamed(a.TransPresetSig, transOptions, func(id string) string {
 					if id == "__custom" {
 						return a.T("settings.transCustom")
@@ -763,19 +805,19 @@ func (a *AppState) settingsGeneralTab() {
 				a.resetDefaultBtn("ResetTransTarget", transModified, func() { a.ResetSettingField("translationTarget") })
 			})
 			ui.Show(isCustomTrans, func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Width(170))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(labelW))
 					ui.TextInput(a.TransCustomSig).
 						Placeholder(func() string { return a.T("settings.transCustomPh") }).
 						Label("TransCustomInput").
-						Style(s.Grow(1))
+						Style(s.Grow(1), s.MinWidth(0))
 				})
 			})
 		})
 
 		// Drop Insert Position (follow mouse drop point vs current blinking cursor)
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.dropInsertMode") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.dropInsertMode") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.DropInsertModeSig, []string{"pointer", "caret"}, func(v string) string {
 				return a.T("settings.dropInsert." + v)
 			}).Label("DropInsertModeSelect")
@@ -783,8 +825,8 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// Corpus Info
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.corpusInfo") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.corpusInfo") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.CorpusInfoChoice, []string{"title", "excerpt300", "full"}, func(v string) string {
 				switch v {
 				case "excerpt300":
@@ -799,8 +841,8 @@ func (a *AppState) settingsGeneralTab() {
 		})
 
 		// Max Clarify Questions
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.maxQuestions") }).Style(s.Width(170), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.maxQuestions") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.TextInput(a.MaxQuestionsStr).Style(s.Width(72))
 			a.resetDefaultBtn("ResetMaxQuestions", maxQModified, func() { a.ResetSettingField("maxQuestions") })
 		})
@@ -886,6 +928,13 @@ func (a *AppState) serviceCapsule(name string, active *ui.Memo[bool], hasKey boo
 
 // settingsModelTab puts [+ 新增配置] on the left and saved LLM services as capsules to its right.
 func (a *AppState) settingsModelTab() {
+	winSize := ui.Current().Size()
+	labelW := func() float32 {
+		if winSize.Get().Width < 560 {
+			return 96
+		}
+		return 130
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 			fluentOutlineBtn("AddModelProfile", iconAdd, func() string { return a.T("settings.newProfile") }, func() {
@@ -907,9 +956,9 @@ func (a *AppState) settingsModelTab() {
 
 		ui.Divider()
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Text(func() string { return a.T("settings.modelPreset") }).Style(s.Width(130), s.FontSize(13))
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.modelPreset") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, p := range core.TextModelPresets {
 					presetID := p.ID
 					presetLabel := p.Name
@@ -927,12 +976,12 @@ func (a *AppState) settingsModelTab() {
 			})
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(130), s.FontSize(13))
-			ui.TextInput(a.ProfName).Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.TextInput(a.ProfName).Style(s.Grow(1), s.MinWidth(0))
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.format") }).Style(s.Width(130), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.format") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.ProfFormat, []string{string(core.FormatOpenAI), string(core.FormatAnthropic)}, func(v string) string {
 				if v == string(core.FormatAnthropic) {
 					return "Anthropic"
@@ -940,25 +989,25 @@ func (a *AppState) settingsModelTab() {
 				return "OpenAI Compatible"
 			})
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.baseUrl") }).Style(s.Width(130), s.FontSize(13))
-			ui.TextInput(a.ProfBaseURL).Placeholder("https://api.deepseek.com/v1").Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.baseUrl") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.TextInput(a.ProfBaseURL).Placeholder("https://api.deepseek.com/v1").Style(s.Grow(1), s.MinWidth(0))
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.model") }).Style(s.Width(130), s.FontSize(13))
-			ui.TextInput(a.ProfModel).Placeholder("deepseek-chat").Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.model") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.TextInput(a.ProfModel).Placeholder("deepseek-chat").Style(s.Grow(1), s.MinWidth(0))
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text("API Key").Style(s.Width(130), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text("API Key").Style(s.Width(labelW), s.FontSize(13))
 			ui.TextInput(a.ProfAPIKey).Password(true).Placeholder(func() string {
 				if a.ProfHasKey.Get() {
 					return a.T("settings.apiKeySet")
 				}
 				return a.T("settings.apiKey")
-			}).Style(s.Grow(1))
+			}).Style(s.Grow(1), s.MinWidth(0))
 		})
 
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			fluentOutlineBtn("TestLLM", iconCheck16, func() string { return a.T("settings.testConn") }, func() { a.TestCurrentProfile() })
 			fluentOutlineBtn("DeleteLLM", iconDelete16, func() string { return a.T("settings.deleteProfile") }, func() { a.DeleteSelectedProfile() })
 			ui.Spacer()
@@ -969,6 +1018,13 @@ func (a *AppState) settingsModelTab() {
 
 // settingsSpeechTab mirrors ModelTab: [+ 新增配置] on the left and saved speech services as capsules to its right.
 func (a *AppState) settingsSpeechTab() {
+	winSize := ui.Current().Size()
+	labelW := func() float32 {
+		if winSize.Get().Width < 560 {
+			return 96
+		}
+		return 130
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(6)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 			fluentOutlineBtn("AddSpeechProfile", iconAdd, func() string { return a.T("settings.newProfile") }, func() {
@@ -987,14 +1043,14 @@ func (a *AppState) settingsSpeechTab() {
 
 		ui.Divider()
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(130), s.FontSize(13))
-			ui.TextInput(a.SpeechName).Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.TextInput(a.SpeechName).Style(s.Grow(1), s.MinWidth(0))
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Text(func() string { return a.T("settings.speechPreset") }).Style(s.Width(130), s.FontSize(13))
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.speechPreset") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, p := range core.SpeechPresets {
 					presetID := p.ID
 					active := ui.NewMemo(func() bool { return a.SpeechPreset.Get() == presetID })
@@ -1011,16 +1067,16 @@ func (a *AppState) settingsSpeechTab() {
 			})
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.baseUrl") }).Style(s.Width(130), s.FontSize(13))
-			ui.TextInput(a.SpeechBaseURL).Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.baseUrl") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.TextInput(a.SpeechBaseURL).Style(s.Grow(1), s.MinWidth(0))
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.model") }).Style(s.Width(130), s.FontSize(13))
-			ui.TextInput(a.SpeechModel).Style(s.Grow(1))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.model") }).Style(s.Width(labelW), s.FontSize(13))
+			ui.TextInput(a.SpeechModel).Style(s.Grow(1), s.MinWidth(0))
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.speechApiType") }).Style(s.Width(130), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.speechApiType") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.SpeechAPIType, []string{"transcriptions", "chat-audio"}, func(v string) string {
 				if v == "chat-audio" {
 					return "Chat Audio (/chat/completions)"
@@ -1028,8 +1084,8 @@ func (a *AppState) settingsSpeechTab() {
 				return "Transcriptions (/audio/transcriptions)"
 			})
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.speechLang") }).Style(s.Width(130), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.speechLang") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.SelectNamed(a.SpeechLang, []string{"auto", "zh", "en"}, func(v string) string {
 				switch v {
 				case "zh":
@@ -1041,17 +1097,17 @@ func (a *AppState) settingsSpeechTab() {
 				}
 			})
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.speechKey") }).Style(s.Width(130), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.speechKey") }).Style(s.Width(labelW), s.FontSize(13))
 			ui.TextInput(a.SpeechAPIKey).Password(true).Placeholder(func() string {
 				if a.SpeechHasKey.Get() {
 					return a.T("settings.apiKeySet")
 				}
 				return a.T("settings.apiKey")
-			}).Style(s.Grow(1))
+			}).Style(s.Grow(1), s.MinWidth(0))
 		})
 
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			fluentOutlineBtn("DeleteSpeech", iconDelete16, func() string { return a.T("settings.deleteProfile") }, func() {
 				a.DeleteSpeechProfile(a.SelectedSpeechID.Peek())
 			})
@@ -1062,7 +1118,13 @@ func (a *AppState) settingsSpeechTab() {
 }
 
 func (a *AppState) settingsPromptsTab() {
-	ui.Column().Style(s.Width(s.Fill), s.Height(395), s.Gap(8), s.Padding(4)).Children(func() {
+	winSize := ui.Current().Size()
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Height(func() float32 { return max(float32(220), min(float32(420), winSize.Get().Height-175)) }),
+		s.Gap(8),
+		s.Padding(4),
+	).Children(func() {
 		// Top bar: create / duplicate custom styles
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			fluentOutlineBtn("NewCustomStyle", iconAdd, func() string { return a.T("settings.styleNew") }, func() {
@@ -1076,7 +1138,19 @@ func (a *AppState) settingsPromptsTab() {
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
-			ui.ScrollView().Style(s.Width(195), s.Height(s.Fill), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Padding(6)).Children(func() {
+			ui.ScrollView().Style(
+				s.Width(func() float32 {
+					if winSize.Get().Width < 600 {
+						return 140
+					}
+					return 190
+				}),
+				s.Height(s.Fill),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Radius(6),
+				s.Padding(6),
+			).Children(func() {
 				ui.Column().Style(s.Gap(3)).Children(func() {
 					ui.For(a.StyleItems, func(it store.StyleItem) string { return it.ID }, func(it store.StyleItem) {
 						id := it.ID

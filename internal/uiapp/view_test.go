@@ -637,6 +637,33 @@ func TestDropCaretPositionAndOverlays(t *testing.T) {
 	tt.Frame()
 }
 
+func TestSettingsDialogFitsSmallWindowAndHighZoom(t *testing.T) {
+	dir := t.TempDir()
+	st := store.New(dir, store.NewMemorySecretStore())
+	app := NewAppState(st, &fakeHost{})
+
+	// Small minimum-size window (640x520) AND zoomed to 150% (effective 426x346 DIPs)
+	tt := ui.NewTester(app.RootView, 640, 520)
+	app.OpenSettings(0)
+	tt.Frame()
+	if !tt.HasText("设置") || !tt.HasText("通用") {
+		t.Fatalf("expected Settings dialog visible at 640x520")
+	}
+
+	tt.SetZoom(1.5)
+	tt.Frame()
+	for tab := 0; tab <= 5; tab++ {
+		app.SettingsTab.Set(tab)
+		tt.Frame()
+	}
+	if err := tt.Click("CloseSettings"); err != nil {
+		t.Fatalf("CloseSettings button must remain clickable inside small zoomed window: %v", err)
+	}
+	if app.ShowSettings.Peek() {
+		t.Fatalf("expected Settings dialog closed cleanly")
+	}
+}
+
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {
 	round := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
