@@ -1,6 +1,6 @@
 # 序 · Preface Go
 
-> 📖 **[简体中文使用与功能指南](docs/GUIDE.zh-CN.md)** | **[English User & Feature Guide](docs/GUIDE.en.md)**
+> 📖 **[User & Feature Guide](docs/GUIDE.en.md)** | **[中文指南](docs/GUIDE.zh-CN.md)** | 
 
 Pure-Go, zero-CGO, GPU-rendered Native UI rewrite of [Preface](https://github.com/Hsiao05/Preface) built with [MyGo](https://github.com/egoist/mygo) (`v1.0.0-beta.16`).
 
@@ -22,8 +22,9 @@ Pure-Go, zero-CGO, GPU-rendered Native UI rewrite of [Preface](https://github.co
 
 ## Documentation
 
-- [简体中文使用与功能指南](docs/GUIDE.zh-CN.md) — 完整功能介绍、操作流程、设置说明与常见问题
 - [English User & Feature Guide](docs/GUIDE.en.md) — Complete feature overview, workflows, settings reference, and FAQ
+- [中文指南](docs/GUIDE.zh-CN.md) — 完整功能介绍、操作流程、设置说明与常见问题
+
 
 ## Development & Build
 
