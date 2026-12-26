@@ -191,6 +191,7 @@ type AppState struct {
 	ThemeChoice       *ui.Signal[string]
 	CorpusInfoChoice  *ui.Signal[string]
 	MaxQuestionsStr   *ui.Signal[string]
+	RetentionSig      *ui.Signal[string]
 
 	mu           sync.Mutex
 	cancelRun    context.CancelFunc
@@ -400,6 +401,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		ThemeChoice:       ui.NewSignal(cfg.Theme),
 		CorpusInfoChoice:  ui.NewSignal(cfg.CorpusInfo),
 		MaxQuestionsStr:   ui.NewSignal(fmt.Sprintf("%d", cfg.MaxQuestions)),
+		RetentionSig:      ui.NewSignal(fmt.Sprintf("%d", cfg.SnapshotRetentionMinutes)),
 	}
 
 	if draft.Optimization != nil {
@@ -2184,8 +2186,26 @@ func (a *AppState) ResetSettingField(field string) {
 		a.AlwaysOnTop.Set(def.AlwaysOnTop)
 	case "showTokenUsage":
 		a.ShowTokenSig.Set(def.ShowTokenUsage)
+	case "snapshotRetentionMinutes":
+		a.RetentionSig.Set(fmt.Sprintf("%d", def.SnapshotRetentionMinutes))
+		a.ApplyHistoryRetention(def.SnapshotRetentionMinutes)
+		return
 	}
 	a.ApplyGeneralSettings()
+}
+
+// ApplyHistoryRetention saves the draft history retention duration (minutes; 0 = never)
+// and immediately prunes expired snapshots and refreshes the history list.
+func (a *AppState) ApplyHistoryRetention(minutes int) {
+	if minutes < 0 {
+		minutes = 0
+	}
+	cfg := a.Settings.Peek()
+	cfg.SnapshotRetentionMinutes = minutes
+	a.Settings.Set(cfg)
+	_ = a.Store.SaveSettings(cfg)
+	a.HistorySnaps.Set(a.Store.ListSnapshots(minutes))
+	a.GeneralSaveMsg.Set(a.TPeek("settings.historyPruned"))
 }
 
 func (a *AppState) ApplyGeneralSettings() {

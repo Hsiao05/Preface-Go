@@ -263,6 +263,32 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 		t.Fatalf("expected claude preset applied, got format=%q url=%q", app.ProfFormat.Peek(), app.ProfBaseURL.Peek())
 	}
 
+	// 17b. Verify Speech Models tab does NOT render DeepSeek/MiniMax text model presets
+	app.SettingsTab.Set(2)
+	tt.Frame()
+	if tt.HasText("DeepSeek") || tt.HasText("MiniMax") || tt.HasText("OpenRouter") {
+		t.Fatalf("speech tab must not show text model presets, texts=%v", tt.Texts())
+	}
+
+	// 17c. Verify Draft History tab exposes retention duration & reset
+	app.SettingsTab.Set(4)
+	tt.Frame()
+	if !tt.HasText("默认保存时间") {
+		t.Fatalf("expected history retention selector, texts=%v", tt.Texts())
+	}
+	app.ApplyHistoryRetention(60)
+	if app.Settings.Peek().SnapshotRetentionMinutes != 60 || st.LoadSettings().SnapshotRetentionMinutes != 60 {
+		t.Fatalf("expected retention persisted as 60, got %d", st.LoadSettings().SnapshotRetentionMinutes)
+	}
+	app.ApplyHistoryRetention(0)
+	if st.LoadSettings().SnapshotRetentionMinutes != 0 {
+		t.Fatalf("expected retention 0 (never delete) persisted, got %d", st.LoadSettings().SnapshotRetentionMinutes)
+	}
+	app.ResetSettingField("snapshotRetentionMinutes")
+	if st.LoadSettings().SnapshotRetentionMinutes != 1440 {
+		t.Fatalf("expected retention reset to 1440, got %d", st.LoadSettings().SnapshotRetentionMinutes)
+	}
+
 	app.ShowSettings.Set(false)
 	tt.Frame()
 

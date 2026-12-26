@@ -961,26 +961,6 @@ func (a *AppState) settingsSpeechTab() {
 
 		ui.Divider()
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Text(func() string { return a.T("settings.modelPreset") }).Style(s.Width(130), s.FontSize(13))
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, p := range core.TextModelPresets {
-					presetID := p.ID
-					presetLabel := p.Name
-					active := ui.NewMemo(func() bool { return a.ModelPresetSig.Get() == presetID })
-					ui.Button(func() string {
-						if presetID == "custom" && a.UILang.Get() == "en" {
-							return "Custom"
-						}
-						return presetLabel
-					}).Label("ModelPreset_"+presetID).Style(
-						s.PaddingX(9), s.PaddingY(4), s.Radius(4),
-						s.When(active, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
-					).OnClick(func() { a.ApplyTextModelPreset(presetID) })
-				}
-			})
-		})
-
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(130), s.FontSize(13))
 			ui.TextInput(a.SpeechName).Style(s.Grow(1))
@@ -1155,8 +1135,40 @@ func (a *AppState) settingsPromptsTab() {
 }
 
 func (a *AppState) settingsHistoryTab() {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+	defRetention := fmt.Sprintf("%d", store.DefaultSettings().SnapshotRetentionMinutes)
+	retentionOptions := []string{"10", "30", "60", "120", "300", "720", "1440", "0"}
+	retentionLabel := func(v string) string {
+		var m int
+		_, _ = fmt.Sscanf(v, "%d", &m)
+		if m <= 0 {
+			return a.T("settings.historyNever")
+		}
+		if m < 60 {
+			return a.T("settings.historyMin", "n", fmt.Sprintf("%d", m))
+		}
+		return a.T("settings.historyHour", "n", fmt.Sprintf("%d", m/60))
+	}
+	retModified := ui.NewMemo(func() bool { return a.RetentionSig.Get() != defRetention })
+
+	ui.Watch(func() string { return a.RetentionSig.Get() }, func(val, prev string) {
+		if val == prev || prev == "" {
+			return
+		}
+		var m int
+		if _, err := fmt.Sscanf(val, "%d", &m); err == nil {
+			a.ApplyHistoryRetention(m)
+		}
+	})
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.T("settings.historyRetention") }).Style(s.FontSize(13))
+				ui.SelectNamed(a.RetentionSig, retentionOptions, retentionLabel).Label("HistoryRetentionSelect")
+				a.resetDefaultBtn("ResetHistoryRetention", retModified, func() {
+					a.ResetSettingField("snapshotRetentionMinutes")
+				})
+			})
 			fluentOutlineBtn("ClearHistory", iconDelete16, func() string { return a.T("settings.historyClear") }, func() {
 				_ = a.Store.ClearSnapshots()
 				a.HistorySnaps.Set(nil)
