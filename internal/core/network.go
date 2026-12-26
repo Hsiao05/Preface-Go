@@ -286,6 +286,126 @@ func intFromAny(v any) int {
 	return 0
 }
 
+// TextModelPreset defines a built-in LLM provider preset.
+type TextModelPreset struct {
+	ID      string
+	Name    string
+	Format  APIFormat
+	BaseURL string
+	Model   string
+}
+
+var TextModelPresets = []TextModelPreset{
+	{ID: "deepseek", Name: "DeepSeek", Format: FormatOpenAI, BaseURL: "https://api.deepseek.com/v1", Model: "deepseek-chat"},
+	{ID: "minimax", Name: "MiniMax", Format: FormatOpenAI, BaseURL: "https://api.minimax.chat/v1", Model: "MiniMax-M2.5"},
+	{ID: "kimi", Name: "Kimi", Format: FormatOpenAI, BaseURL: "https://api.moonshot.cn/v1", Model: "kimi-k2-0711-preview"},
+	{ID: "glm", Name: "GLM", Format: FormatOpenAI, BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-4.5"},
+	{ID: "gpt", Name: "GPT", Format: FormatOpenAI, BaseURL: "https://api.openai.com/v1", Model: "gpt-4.1-mini"},
+	{ID: "claude", Name: "Claude", Format: FormatAnthropic, BaseURL: "https://api.anthropic.com/v1", Model: "claude-sonnet-4-20250514"},
+	{ID: "gemini", Name: "Gemini", Format: FormatOpenAI, BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", Model: "gemini-2.5-flash"},
+	{ID: "openrouter", Name: "OpenRouter", Format: FormatOpenAI, BaseURL: "https://openrouter.ai/api/v1", Model: "openai/gpt-4.1-mini"},
+	{ID: "custom", Name: "自定义", Format: FormatOpenAI, BaseURL: "", Model: ""},
+}
+
+// MatchTextModelPreset returns the preset ID matching baseURL and format, or "custom".
+func MatchTextModelPreset(baseURL string, format APIFormat) string {
+	norm := strings.ToLower(NormalizeBaseURL(baseURL, format))
+	if norm == "" {
+		return "custom"
+	}
+	for _, p := range TextModelPresets {
+		if p.ID == "custom" {
+			continue
+		}
+		if p.Format == format && strings.ToLower(NormalizeBaseURL(p.BaseURL, p.Format)) == norm {
+			return p.ID
+		}
+	}
+	return "custom"
+}
+
+// FormatShortcutLabel formats a canonical accelerator (e.g. "CommandOrControl+Alt+X")
+// into a platform-aware human-readable label (Option/Command on macOS, Alt/Ctrl on Windows/Linux).
+func FormatShortcutLabel(accelerator, goos, lang string) string {
+	acc := strings.TrimSpace(accelerator)
+	if acc == "" {
+		return ""
+	}
+	isMac := goos == "darwin"
+	isWin := goos == "windows"
+	parts := strings.Split(acc, "+")
+	out := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		switch strings.ToLower(p) {
+		case "commandorcontrol", "cmdorctrl":
+			if isMac {
+				out = append(out, "⌘ Command")
+			} else {
+				out = append(out, "Ctrl")
+			}
+		case "command", "cmd":
+			if isMac {
+				out = append(out, "⌘ Command")
+			} else {
+				out = append(out, "Ctrl")
+			}
+		case "control", "ctrl":
+			if isMac {
+				out = append(out, "⌃ Control")
+			} else {
+				out = append(out, "Ctrl")
+			}
+		case "alt", "option":
+			if isMac {
+				out = append(out, "⌥ Option")
+			} else {
+				out = append(out, "Alt")
+			}
+		case "shift":
+			if isMac {
+				out = append(out, "⇧ Shift")
+			} else {
+				out = append(out, "Shift")
+			}
+		case "super", "meta":
+			if isMac {
+				out = append(out, "⌘ Command")
+			} else if isWin {
+				out = append(out, "Win")
+			} else {
+				out = append(out, "Super")
+			}
+		case "space":
+			if lang == "en" {
+				out = append(out, "Space")
+			} else {
+				out = append(out, "空格")
+			}
+		case "return", "enter":
+			if lang == "en" {
+				out = append(out, "Enter")
+			} else {
+				out = append(out, "回车")
+			}
+		case "escape", "esc":
+			out = append(out, "Esc")
+		case "plus":
+			out = append(out, "+")
+		default:
+			if len(p) == 1 {
+				out = append(out, strings.ToUpper(p))
+			} else {
+				out = append(out, p)
+			}
+		}
+	}
+	return strings.Join(out, " + ")
+}
+
 // SpeechPreset defines a built-in STT provider preset.
 type SpeechPreset struct {
 	ID      string

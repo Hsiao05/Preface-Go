@@ -223,3 +223,36 @@ func TestCleanTranscriptAndAudioExt(t *testing.T) {
 		t.Fatalf("audio ext/mime check failed")
 	}
 }
+
+func TestFormatShortcutLabelCrossPlatform(t *testing.T) {
+	if got := FormatShortcutLabel("CommandOrControl+Alt+X", "windows", "zh"); got != "Ctrl + Alt + X" {
+		t.Fatalf("windows label mismatch: %q", got)
+	}
+	if got := FormatShortcutLabel("CommandOrControl+Alt+X", "darwin", "zh"); got != "⌘ Command + ⌥ Option + X" {
+		t.Fatalf("darwin label mismatch: %q", got)
+	}
+	if got := FormatShortcutLabel("CommandOrControl+Shift+Space", "linux", "zh"); got != "Ctrl + Shift + 空格" {
+		t.Fatalf("linux zh space label mismatch: %q", got)
+	}
+	if got := FormatShortcutLabel("CommandOrControl+Alt+Space", "windows", "en"); got != "Ctrl + Alt + Space" {
+		t.Fatalf("windows en space label mismatch: %q", got)
+	}
+}
+
+func TestTextModelPresets(t *testing.T) {
+	want := []string{"deepseek", "minimax", "kimi", "glm", "gpt", "claude", "gemini", "openrouter", "custom"}
+	if len(TextModelPresets) != len(want) {
+		t.Fatalf("expected %d presets, got %d", len(want), len(TextModelPresets))
+	}
+	for i, id := range want {
+		if TextModelPresets[i].ID != id {
+			t.Fatalf("preset[%d] = %q, want %q", i, TextModelPresets[i].ID, id)
+		}
+	}
+	if got := MatchTextModelPreset("https://api.anthropic.com/v1/", FormatAnthropic); got != "claude" {
+		t.Fatalf("expected claude match, got %q", got)
+	}
+	if got := MatchTextModelPreset("https://example.com/v1", FormatOpenAI); got != "custom" {
+		t.Fatalf("expected custom fallback, got %q", got)
+	}
+}

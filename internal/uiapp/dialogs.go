@@ -2,6 +2,8 @@ package uiapp
 
 import (
 	"fmt"
+	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -12,6 +14,112 @@ import (
 	"preface-go/internal/core"
 	"preface-go/internal/store"
 )
+
+// resetDefaultBtn displays a subtle refresh icon when a setting differs from its default.
+func (a *AppState) resetDefaultBtn(label string, show *ui.Memo[bool], onReset func()) {
+	ui.Show(show, func() {
+		btn := ui.Button("").Label(label).Tooltip(func() string { return a.T("settings.resetDefault") }).Style(
+			s.Size(24, 24),
+			s.Padding(0),
+			s.Radius(4),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.BorderWidth(0),
+			s.Background(s.Transparent),
+			s.TextColor(s.Palette.TextMuted),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			animHover,
+		).OnClick(onReset)
+		btn.Children(func() {
+			ui.Icon(iconReset16).Style(s.Size(14, 14))
+		})
+	})
+}
+
+// keyEventToAccelerator converts a MyGo ui.KeyEvent into a canonical Electron/MyGo accelerator.
+func keyEventToAccelerator(ev ui.KeyEvent) (string, bool) {
+	// Ignore bare modifier presses
+	if ev.Key == ui.KeyUnknown {
+		return "", false
+	}
+	var mods []string
+	if ev.Mods&ui.Ctrl != 0 || (runtime.GOOS == "darwin" && ev.Mods&ui.Super != 0) {
+		mods = append(mods, "CommandOrControl")
+	} else if ev.Mods&ui.Super != 0 {
+		mods = append(mods, "Super")
+	}
+	if ev.Mods&ui.Alt != 0 {
+		mods = append(mods, "Alt")
+	}
+	if ev.Mods&ui.Shift != 0 {
+		mods = append(mods, "Shift")
+	}
+
+	var keyName string
+	switch {
+	case ev.Key >= ui.KeyA && ev.Key <= ui.KeyZ:
+		keyName = string(rune('A' + (ev.Key - ui.KeyA)))
+	case ev.Key >= ui.Key0 && ev.Key <= ui.Key9:
+		keyName = string(rune('0' + (ev.Key - ui.Key0)))
+	case ev.Key >= ui.KeyF1 && ev.Key <= ui.KeyF12:
+		keyName = fmt.Sprintf("F%d", int(ev.Key-ui.KeyF1)+1)
+	case ev.Key == ui.KeySpace:
+		keyName = "Space"
+	case ev.Key == ui.KeyEnter:
+		keyName = "Enter"
+	case ev.Key == ui.KeyTab:
+		keyName = "Tab"
+	case ev.Key == ui.KeyMinus:
+		keyName = "-"
+	case ev.Key == ui.KeyEqual:
+		keyName = "="
+	case ev.Key == ui.KeyComma:
+		keyName = ","
+	case ev.Key == ui.KeyPeriod:
+		keyName = "."
+	case ev.Key == ui.KeySlash:
+		keyName = "/"
+	case ev.Key == ui.KeySemicolon:
+		keyName = ";"
+	case ev.Key == ui.KeyQuote:
+		keyName = "'"
+	case ev.Key == ui.KeyBracketLeft:
+		keyName = "["
+	case ev.Key == ui.KeyBracketRight:
+		keyName = "]"
+	case ev.Key == ui.KeyBackslash:
+		keyName = `\`
+	case ev.Key == ui.KeyBackquote:
+		keyName = "`"
+	case ev.Key == ui.KeyUp:
+		keyName = "Up"
+	case ev.Key == ui.KeyDown:
+		keyName = "Down"
+	case ev.Key == ui.KeyLeft:
+		keyName = "Left"
+	case ev.Key == ui.KeyRight:
+		keyName = "Right"
+	case ev.Key == ui.KeyHome:
+		keyName = "Home"
+	case ev.Key == ui.KeyEnd:
+		keyName = "End"
+	case ev.Key == ui.KeyPageUp:
+		keyName = "PageUp"
+	case ev.Key == ui.KeyPageDown:
+		keyName = "PageDown"
+	case ev.Key == ui.KeyInsert:
+		keyName = "Insert"
+	default:
+		return "", false
+	}
+
+	// Require at least one modifier for non-function keys
+	isFn := ev.Key >= ui.KeyF1 && ev.Key <= ui.KeyF12
+	if len(mods) == 0 && !isFn {
+		return "", false
+	}
+	return strings.Join(append(mods, keyName), "+"), true
+}
 
 // modalPanelStyle returns fully REACTIVE Fluent modal styling + crisp GPU enter/exit animation.
 // Never pass a static a.DarkMode.Get() boolean here, or open dialogs stay stuck on the old theme!
@@ -461,32 +569,196 @@ func (a *AppState) settingsDialogView() {
 }
 
 func (a *AppState) settingsGeneralTab() {
-	ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(6)).Children(func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.language") }).Style(s.Width(180), s.FontSize(13))
+	def := store.DefaultSettings()
+	langModified := ui.NewMemo(func() bool { return a.UILang.Get() != def.UILanguage })
+	themeModified := ui.NewMemo(func() bool { return a.ThemeChoice.Get() != def.Theme })
+	shortcutModified := ui.NewMemo(func() bool { return strings.TrimSpace(a.ShortcutInput.Get()) != def.Shortcut })
+	zoomModified := ui.NewMemo(func() bool { return math.Abs(a.ZoomSig.Get()-def.Zoom) > 0.01 })
+	fontModified := ui.NewMemo(func() bool { return a.FontFamilySig.Get() != def.FontFamily })
+	fontSizeModified := ui.NewMemo(func() bool { return math.Abs(a.FontSizeSig.Get()-def.FontSize) > 0.01 })
+	transModified := ui.NewMemo(func() bool {
+		p := a.TransPresetSig.Get()
+		if p == "__custom" {
+			c := strings.TrimSpace(a.TransCustomSig.Get())
+			return c != "" && c != def.TranslationTarget
+		}
+		return p != def.TranslationTarget
+	})
+	corpusModified := ui.NewMemo(func() bool { return a.CorpusInfoChoice.Get() != def.CorpusInfo })
+	maxQModified := ui.NewMemo(func() bool { return strings.TrimSpace(a.MaxQuestionsStr.Get()) != fmt.Sprintf("%d", def.MaxQuestions) })
+	autoLaunchMod := ui.NewMemo(func() bool { return a.AutoLaunchSig.Get() != def.AutoLaunch })
+	alwaysTopMod := ui.NewMemo(func() bool { return a.AlwaysOnTop.Get() != def.AlwaysOnTop })
+	showTokenMod := ui.NewMemo(func() bool { return a.ShowTokenSig.Get() != def.ShowTokenUsage })
+
+	transOptions := make([]string, 0, len(core.TranslationLanguages)+1)
+	for _, l := range core.TranslationLanguages {
+		transOptions = append(transOptions, l.ID)
+	}
+	transOptions = append(transOptions, "__custom")
+	isCustomTrans := ui.NewMemo(func() bool { return a.TransPresetSig.Get() == "__custom" })
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(11), s.Padding(6)).Children(func() {
+		// UI Language
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.language") }).Style(s.Width(170), s.FontSize(13))
 			ui.SelectNamed(a.UILang, []string{"zh", "en"}, func(v string) string {
 				if v == "en" {
 					return "English"
 				}
 				return "简体中文"
 			})
+			a.resetDefaultBtn("ResetLanguage", langModified, func() { a.ResetSettingField("uiLanguage") })
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.theme") }).Style(s.Width(180), s.FontSize(13))
+
+		// Appearance Theme
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.theme") }).Style(s.Width(170), s.FontSize(13))
 			ui.SelectNamed(a.ThemeChoice, []string{"system", "light", "dark"}, func(v string) string {
 				return a.T("settings.theme." + v)
 			})
+			a.resetDefaultBtn("ResetTheme", themeModified, func() { a.ResetSettingField("theme") })
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.shortcut") }).Style(s.Width(180), s.FontSize(13))
-			ui.TextInput(a.ShortcutInput).Style(s.Grow(1))
+
+		// Interactive Global Shortcut Recorder (no manual typing!)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.shortcut") }).Style(s.Width(170), s.FontSize(13))
+			recBox := ui.Row().Label("ShortcutRecorder").Focusable().Tooltip(func() string {
+				return a.T("settings.shortcutRecordHint")
+			}).Style(
+				s.Grow(1),
+				s.PaddingX(10),
+				s.PaddingY(6),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Radius(4),
+				s.Cursor(s.CursorPointer),
+				s.BorderWidth(1),
+				s.BorderColor(func() s.Color {
+					if a.ShortcutRecording.Get() {
+						return TokensFor(a.DarkMode.Get()).Accent
+					}
+					return TokensFor(a.DarkMode.Get()).Stroke
+				}),
+				s.Background(func() s.Color {
+					if a.ShortcutRecording.Get() {
+						return TokensFor(a.DarkMode.Get()).AccentSoft
+					}
+					return TokensFor(a.DarkMode.Get()).EditorBg
+				}),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+				animHover,
+			)
+			recBox.OnClick(func() {
+				recBox.Focus()
+				a.ShortcutRecording.Set(true)
+			}).OnFocusLeave(func() {
+				a.ShortcutRecording.Set(false)
+			}).OnKey(func(ev ui.KeyEvent) bool {
+				if !a.ShortcutRecording.Peek() {
+					return false
+				}
+				if ev.Key == ui.KeyEscape {
+					a.ShortcutRecording.Set(false)
+					return true
+				}
+				if (ev.Key == ui.KeyBackspace || ev.Key == ui.KeyDelete) && ev.Mods == 0 {
+					a.ShortcutInput.Set("")
+					a.ShortcutRecording.Set(false)
+					a.ApplyGeneralSettings()
+					return true
+				}
+				if acc, ok := keyEventToAccelerator(ev); ok {
+					a.ShortcutInput.Set(acc)
+					a.ShortcutRecording.Set(false)
+					a.ApplyGeneralSettings()
+					return true
+				}
+				return true
+			}).Children(func() {
+				ui.Icon(iconKeyboard16).Style(s.Size(15, 15), s.TextColor(func() s.Color {
+					if a.ShortcutRecording.Get() {
+						return TokensFor(a.DarkMode.Get()).Accent
+					}
+					return s.Palette.TextMuted
+				}))
+				ui.Text(func() string {
+					if a.ShortcutRecording.Get() {
+						return a.T("settings.shortcutRecording")
+					}
+					acc := strings.TrimSpace(a.ShortcutInput.Get())
+					if acc == "" {
+						return a.T("settings.shortcutEmpty")
+					}
+					return core.FormatShortcutLabel(acc, runtime.GOOS, a.UILang.Get())
+				}).Style(s.FontSize(13), s.NoWrap(true))
+			})
+			a.resetDefaultBtn("ResetShortcut", shortcutModified, func() { a.ResetSettingField("shortcut") })
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.transTarget") }).Style(s.Width(180), s.FontSize(13))
-			ui.TextInput(a.TransTargetInput).Placeholder("en / ja / fr / …").Style(s.Grow(1))
+
+		// UI Zoom (0.7 - 1.5, matching Electron Preface)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.zoom") }).Style(s.Width(170), s.FontSize(13))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				fluentOutlineBtn("ZoomOut", iconZoomOut16, nil, func() { a.ChangeZoom(-0.1) }).Style(s.Padding(5))
+				ui.Text(func() string {
+					return fmt.Sprintf("%d%%", int(math.Round(a.ZoomSig.Get()*100)))
+				}).Style(s.Width(48), s.FontSize(13), s.TextAlign(s.Center))
+				fluentOutlineBtn("ZoomIn", iconZoomIn16, nil, func() { a.ChangeZoom(0.1) }).Style(s.Padding(5))
+			})
+			a.resetDefaultBtn("ResetZoom", zoomModified, func() { a.ResetSettingField("zoom") })
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.corpusInfo") }).Style(s.Width(180), s.FontSize(13))
+
+		// System Font Family selector
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.font") }).Style(s.Width(170), s.FontSize(13))
+			ui.SelectNamed(a.FontFamilySig, a.SystemFonts, func(f string) string {
+				if f == "" {
+					return a.T("settings.fontSystem")
+				}
+				return f
+			}).Label("FontFamilySelect").Style(s.MaxWidth(280))
+			a.resetDefaultBtn("ResetFont", fontModified, func() { a.ResetSettingField("fontFamily") })
+		})
+
+		// Font Size control (11 - 22 px)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.fontSize") }).Style(s.Width(170), s.FontSize(13))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				fluentOutlineBtn("FontSizeDown", nil, func() string { return "−" }, func() { a.ChangeFontSize(-0.5) }).Style(s.PaddingX(9), s.PaddingY(3))
+				ui.Text(func() string {
+					return fmt.Sprintf("%.1f px", a.FontSizeSig.Get())
+				}).Style(s.Width(58), s.FontSize(13), s.TextAlign(s.Center))
+				fluentOutlineBtn("FontSizeUp", nil, func() string { return "+" }, func() { a.ChangeFontSize(0.5) }).Style(s.PaddingX(9), s.PaddingY(3))
+			})
+			a.resetDefaultBtn("ResetFontSize", fontSizeModified, func() { a.ResetSettingField("fontSize") })
+		})
+
+		// Translation Target Language (Electron-style dropdown + Custom Language input)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(func() string { return a.T("settings.transTarget") }).Style(s.Width(170), s.FontSize(13))
+				ui.SelectNamed(a.TransPresetSig, transOptions, func(id string) string {
+					if id == "__custom" {
+						return a.T("settings.transCustom")
+					}
+					return core.TranslationLanguageLabel(id, a.UILang.Get())
+				}).Label("TransTargetSelect")
+				a.resetDefaultBtn("ResetTransTarget", transModified, func() { a.ResetSettingField("translationTarget") })
+			})
+			ui.Show(isCustomTrans, func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(170))
+					ui.TextInput(a.TransCustomSig).
+						Placeholder(func() string { return a.T("settings.transCustomPh") }).
+						Label("TransCustomInput").
+						Style(s.Grow(1))
+				})
+			})
+		})
+
+		// Corpus Info
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.corpusInfo") }).Style(s.Width(170), s.FontSize(13))
 			ui.SelectNamed(a.CorpusInfoChoice, []string{"title", "excerpt300", "full"}, func(v string) string {
 				switch v {
 				case "excerpt300":
@@ -497,25 +769,35 @@ func (a *AppState) settingsGeneralTab() {
 					return "仅标题与字数 / Title & Count"
 				}
 			})
+			a.resetDefaultBtn("ResetCorpusInfo", corpusModified, func() { a.ResetSettingField("corpusInfo") })
 		})
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return a.T("settings.maxQuestions") }).Style(s.Width(180), s.FontSize(13))
-			ui.TextInput(a.MaxQuestionsStr).Style(s.Width(80))
+
+		// Max Clarify Questions
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string { return a.T("settings.maxQuestions") }).Style(s.Width(170), s.FontSize(13))
+			ui.TextInput(a.MaxQuestionsStr).Style(s.Width(72))
+			a.resetDefaultBtn("ResetMaxQuestions", maxQModified, func() { a.ResetSettingField("maxQuestions") })
 		})
-		ui.Row().Style(s.Gap(18), s.Wrap(true)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+
+		// Toggle Switches
+		ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 				ui.Switch(a.AutoLaunchSig, "")
 				ui.Text(func() string { return a.T("settings.autoLaunch") }).Style(s.FontSize(13))
+				a.resetDefaultBtn("ResetAutoLaunch", autoLaunchMod, func() { a.ResetSettingField("autoLaunch") })
 			})
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 				ui.Switch(a.AlwaysOnTop, "")
 				ui.Text(func() string { return a.T("settings.alwaysOnTop") }).Style(s.FontSize(13))
+				a.resetDefaultBtn("ResetAlwaysOnTop", alwaysTopMod, func() { a.ResetSettingField("alwaysOnTop") })
 			})
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 				ui.Switch(a.ShowTokenSig, "")
 				ui.Text(func() string { return a.T("settings.showTokens") }).Style(s.FontSize(13))
+				a.resetDefaultBtn("ResetShowTokens", showTokenMod, func() { a.ResetSettingField("showTokenUsage") })
 			})
 		})
+
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 			ui.Text(a.GeneralSaveMsg).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
@@ -599,6 +881,26 @@ func (a *AppState) settingsModelTab() {
 
 		ui.Divider()
 
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.modelPreset") }).Style(s.Width(130), s.FontSize(13))
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, p := range core.TextModelPresets {
+					presetID := p.ID
+					presetLabel := p.Name
+					active := ui.NewMemo(func() bool { return a.ModelPresetSig.Get() == presetID })
+					ui.Button(func() string {
+						if presetID == "custom" && a.UILang.Get() == "en" {
+							return "Custom"
+						}
+						return presetLabel
+					}).Label("ModelPreset_"+presetID).Style(
+						s.PaddingX(9), s.PaddingY(4), s.Radius(4),
+						s.When(active, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
+					).OnClick(func() { a.ApplyTextModelPreset(presetID) })
+				}
+			})
+		})
+
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(130), s.FontSize(13))
 			ui.TextInput(a.ProfName).Style(s.Grow(1))
@@ -658,6 +960,26 @@ func (a *AppState) settingsSpeechTab() {
 		})
 
 		ui.Divider()
+
+		ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return a.T("settings.modelPreset") }).Style(s.Width(130), s.FontSize(13))
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, p := range core.TextModelPresets {
+					presetID := p.ID
+					presetLabel := p.Name
+					active := ui.NewMemo(func() bool { return a.ModelPresetSig.Get() == presetID })
+					ui.Button(func() string {
+						if presetID == "custom" && a.UILang.Get() == "en" {
+							return "Custom"
+						}
+						return presetLabel
+					}).Label("ModelPreset_"+presetID).Style(
+						s.PaddingX(9), s.PaddingY(4), s.Radius(4),
+						s.When(active, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
+					).OnClick(func() { a.ApplyTextModelPreset(presetID) })
+				}
+			})
+		})
 
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string { return a.T("settings.profileName") }).Style(s.Width(130), s.FontSize(13))
@@ -822,9 +1144,9 @@ func (a *AppState) settingsPromptsTab() {
 							a.DeleteSelectedStyle()
 						})
 					}, func() {
-						fluentOutlineBtn("ResetStyle", iconUndo16, func() string { return a.T("settings.promptReset") }, func() {
+						fluentOutlineBtn("ResetStyle", iconReset16, func() string { return a.T("settings.resetDefault") }, func() {
 							a.ResetSelectedStyle()
-						}).Disabled(isLocked)
+						}).Tooltip(func() string { return a.T("settings.resetDefault") }).Disabled(isLocked)
 					})
 				})
 			})
@@ -874,7 +1196,7 @@ func (a *AppState) settingsHistoryTab() {
 
 func (a *AppState) settingsAboutTab() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(10)).Children(func() {
-		ui.Text("序 · Preface Go  v0.5.2").Style(s.FontSize(18), s.FontWeight(s.Bold))
+		ui.Text("序 · Preface Go  v0.5.3").Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Text(func() string { return a.T("settings.aboutDesc") }).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Data directory: " + a.Store.Dir()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Engine: Go + MyGo Native UI (Fluent v9 Icons · Zero WebView · Zero CGO)").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))

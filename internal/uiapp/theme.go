@@ -48,17 +48,21 @@ type PaletteTokens struct {
 }
 
 // BuildTheme returns a clean Fluent UI (Windows/Linux) or HIG (macOS) *ui.Theme.
-func BuildTheme(dark bool) *ui.Theme {
+func BuildTheme(dark bool, fontFamily string, fontSize float32) *ui.Theme {
 	isMac := runtime.GOOS == "darwin"
 	radius := float32(4)
 	if isMac {
 		radius = 6
 	}
+	if fontSize < 11 || fontSize > 22 {
+		fontSize = 13.5
+	}
 
 	if dark {
 		t := ui.DarkTheme()
 		t.Radius = radius
-		t.FontSize = 13.5
+		t.FontSize = fontSize
+		t.Font = fontFamily
 		if isMac {
 			t.Background = s.Hex("#1e1e1e")
 			t.Surface = s.Hex("#2c2c2e")
@@ -90,7 +94,8 @@ func BuildTheme(dark bool) *ui.Theme {
 
 	t := ui.LightTheme()
 	t.Radius = radius
-	t.FontSize = 13.5
+	t.FontSize = fontSize
+	t.Font = fontFamily
 	if isMac {
 		t.Background = s.Hex("#f5f5f7")
 		t.Surface = s.Hex("#ffffff")

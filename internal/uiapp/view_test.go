@@ -204,7 +204,75 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	tt.Frame()
 	app.DarkMode.Set(true)
 	tt.Frame()
+
+	// 14. Verify Settings tabs renamed to 文字模型 / 语音模型
+	if !tt.HasText("文字模型") && !tt.HasText("Text Models") {
+		t.Fatalf("expected renamed Text Models tab, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("语音模型") && !tt.HasText("Speech Models") {
+		t.Fatalf("expected renamed Speech Models tab, texts=%v", tt.Texts())
+	}
+
+	// 15. Verify Translation Target preset + custom language updates translate button dynamically
+	app.UILang.Set("zh")
+	app.TransPresetSig.Set("ja")
+	app.ApplyGeneralSettings()
+	tt.Frame()
+	if !tt.HasText("翻译成日语") {
+		t.Fatalf("expected dynamic translate button 翻译成日语, texts=%v", tt.Texts())
+	}
+	app.TransPresetSig.Set("__custom")
+	app.TransCustomSig.Set("俄语")
+	app.ApplyGeneralSettings()
+	tt.Frame()
+	if !tt.HasText("翻译成俄语") {
+		t.Fatalf("expected dynamic custom translate button 翻译成俄语, texts=%v", tt.Texts())
+	}
+	app.ResetSettingField("translationTarget")
+	tt.Frame()
+	if !tt.HasText("翻译成英语") {
+		t.Fatalf("expected reset translation target to 英语, texts=%v", tt.Texts())
+	}
+
+	// 16. Verify zoom clamping, font size clamping, and reset
+	app.ChangeZoom(0.2)
+	if app.ZoomSig.Peek() != 1.2 {
+		t.Fatalf("expected zoom 1.2, got %v", app.ZoomSig.Peek())
+	}
+	app.ChangeZoom(1.0)
+	if app.ZoomSig.Peek() != 1.5 {
+		t.Fatalf("expected zoom clamped at 1.5, got %v", app.ZoomSig.Peek())
+	}
+	app.ResetSettingField("zoom")
+	if app.ZoomSig.Peek() != 1.0 {
+		t.Fatalf("expected zoom reset to 1.0, got %v", app.ZoomSig.Peek())
+	}
+	app.ChangeFontSize(2.0)
+	if app.FontSizeSig.Peek() != 15.5 {
+		t.Fatalf("expected fontSize 15.5, got %v", app.FontSizeSig.Peek())
+	}
+	app.ResetSettingField("fontSize")
+	if app.FontSizeSig.Peek() != 13.5 {
+		t.Fatalf("expected fontSize reset to 13.5, got %v", app.FontSizeSig.Peek())
+	}
+
+	// 17. Verify Text Model presets apply format/URL/model
+	app.NewProfile()
+	app.ApplyTextModelPreset("claude")
+	if app.ProfFormat.Peek() != string(core.FormatAnthropic) || !strings.Contains(app.ProfBaseURL.Peek(), "anthropic.com") {
+		t.Fatalf("expected claude preset applied, got format=%q url=%q", app.ProfFormat.Peek(), app.ProfBaseURL.Peek())
+	}
+
 	app.ShowSettings.Set(false)
+	tt.Frame()
+
+	// 18. Verify Result tab also shows floating Translate button
+	app.ResultText.Set("请帮我审查这个 PR。")
+	app.ActiveTab.Set(1)
+	tt.Frame()
+	if !tt.HasText("翻译成英语") {
+		t.Fatalf("expected Result tab to render floating translate button, texts=%v", tt.Texts())
+	}
 }
 
 func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {
@@ -247,6 +315,10 @@ func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {
 	if !app.ClarifyOpen.Peek() || len(app.ClarifyQuestions.Peek()) != 1 {
 		t.Fatalf("expected clarify panel open with 1 question, notice=%q", app.NoticeText.Peek())
 	}
+	tt.Frame()
+	if !tt.HasText("交给 AI 判断") || !tt.HasText("写下自己的答案") || !tt.HasText("跳过，直接优化") {
+		t.Fatalf("expected fullscreen clarify overlay options, texts=%v", tt.Texts())
+	}
 
 	app.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{
 		"1": {State: core.AnswerChosen, Value: "老板汇报"},
@@ -260,5 +332,26 @@ func TestOptimizeAndClarifyFlowWithMockLLM(t *testing.T) {
 	tt.Frame()
 	if !strings.Contains(app.ResultText.Peek(), "/review") || !strings.Contains(app.ResultText.Peek(), "老板汇报") {
 		t.Fatalf("unexpected final optimized result: %q", app.ResultText.Peek())
+	}
+
+	// Verify programmatic Mode change keeps segment synced without firing extra LLM calls,
+	// and SwitchResultMode updates the result while keeping Mode config.
+	prevRound := round
+	app.Mode.Set(string(core.ModeMarkdown))
+	tt.Frame()
+	time.Sleep(30 * time.Millisecond)
+	if round != prevRound {
+		t.Fatalf("programmatic Mode.Set must not trigger extra LLM call (round %d -> %d)", prevRound, round)
+	}
+	app.SwitchResultMode(core.ResolvedMarkdown)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && app.Busy.Peek() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if app.ResolvedMode.Peek() != string(core.ResolvedMarkdown) {
+		t.Fatalf("expected resolved mode markdown, got %q", app.ResolvedMode.Peek())
+	}
+	if app.Mode.Peek() != string(core.ModeMarkdown) {
+		t.Fatalf("expected user mode config preserved as markdown, got %q", app.Mode.Peek())
 	}
 }

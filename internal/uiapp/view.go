@@ -329,11 +329,17 @@ func (a *AppState) RootView() {
 	})
 
 	// Reactive auto-save watchers for Settings (General / Model / Speech / Prompts & Styles / Prompt Library).
+	c.SetZoom(float32(a.ZoomSig.Peek()))
+	ui.Watch(func() float64 { return a.ZoomSig.Get() }, func(z, _ float64) {
+		c.SetZoom(float32(z))
+	})
+
 	ui.Watch(func() string {
-		return fmt.Sprintf("%s|%s|%v|%v|%v|%s",
+		return fmt.Sprintf("%s|%s|%v|%v|%v|%s|%s|%.1f|%.1f|%s",
 			a.UILang.Get(), a.ThemeChoice.Get(),
 			a.AutoLaunchSig.Get(), a.AlwaysOnTop.Get(), a.ShowTokenSig.Get(),
-			a.CorpusInfoChoice.Get())
+			a.CorpusInfoChoice.Get(), a.FontFamilySig.Get(), a.ZoomSig.Get(), a.FontSizeSig.Get(),
+			a.TransPresetSig.Get())
 	}, func(_, prev string) {
 		if prev == "" || a.suppressSave {
 			return
@@ -341,7 +347,7 @@ func (a *AppState) RootView() {
 		a.ApplyGeneralSettings()
 	})
 	ui.Watch(func() string {
-		return a.ShortcutInput.Get() + "|" + a.TransTargetInput.Get() + "|" + a.MaxQuestionsStr.Get()
+		return a.ShortcutInput.Get() + "|" + a.TransCustomSig.Get() + "|" + a.MaxQuestionsStr.Get()
 	}, func(_, prev string) {
 		if prev == "" || a.suppressSave {
 			return
@@ -384,6 +390,9 @@ func (a *AppState) RootView() {
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { a.OpenSettings(0) })
 	ui.Shortcut(ui.Cmd, ui.KeyL, func() { a.OpenPromptLibrary() })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyC, func() { a.StartCopyPrompt() })
+	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { a.ChangeZoom(0.1) })
+	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { a.ChangeZoom(-0.1) })
+	ui.Shortcut(ui.Cmd, ui.Key0, func() { a.ChangeZoom(0) })
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
 		if !a.Busy.Peek() {
 			a.Optimize()
@@ -391,12 +400,13 @@ func (a *AppState) RootView() {
 	})
 
 	themeMemo := ui.NewMemo(func() *ui.Theme {
-		return BuildTheme(a.DarkMode.Get())
+		return BuildTheme(a.DarkMode.Get(), a.FontFamilySig.Get(), float32(a.FontSizeSig.Get()))
 	})
 
 	ui.Themed(themeMemo).Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
+		s.Position(s.Relative),
 		s.Background(s.Palette.Background),
 		s.TextColor(s.Palette.Text),
 	).OnFileDrop(func(paths []string) {
@@ -412,6 +422,9 @@ func (a *AppState) RootView() {
 			a.editorAreaView()
 			a.bottomBarView()
 		})
+
+		// Fullscreen Clarify overlay covering the entire window
+		a.clarifyPanelView()
 
 		// Modal dialogs
 		a.corpusDialogView()
@@ -884,11 +897,6 @@ func (a *AppState) editorAreaView() {
 			})
 		})
 
-		// Clarify panel
-		ui.Column().Style(s.Width(s.Fill), s.PaddingX(12), s.PaddingTop(8)).Children(func() {
-			a.clarifyPanelView()
-		})
-
 		// Editor body (Original vs Result)
 		ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.PaddingX(12), s.PaddingTop(8), s.PaddingBottom(10)).Children(func() {
 			isIntentTab := ui.NewMemo(func() bool { return a.ActiveTab.Get() == 0 })
@@ -970,7 +978,7 @@ func (a *AppState) intentEditorView() {
 			s.PaddingRight(12),
 			s.PaddingTop(10),
 			s.PaddingBottom(48), // leave clean space for floating translate/mic buttons
-			s.FontSize(14),
+			s.FontSize(func() float32 { return float32(a.FontSizeSig.Get()) + 0.5 }),
 			s.LineHeight(1.58),
 			s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
 			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
@@ -1211,124 +1219,291 @@ func (a *AppState) resultEditorView() {
 		showPreview := ui.NewMemo(func() bool {
 			return a.ResultPreview.Get() && a.ResultText.Get() != ""
 		})
+		resEmptyOrBusy := ui.NewMemo(func() bool {
+			return a.Busy.Get() || strings.TrimSpace(a.ResultText.Get()) == ""
+		})
 
-		ui.Show(showPreview, func() {
-			mdOpts := &markdown.Options{}
-			ui.ScrollView().Style(
-				s.Width(s.Fill),
-				s.Grow(1),
-				s.MinHeight(160),
-				s.Padding(14),
-				s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
-				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
-				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border),
-			).Children(func() {
-				markdown.Stream(a.ResultText, a.StreamingDone, mdOpts)
-			})
-		}, func() {
-			ui.TextArea(a.ResultText).
-				Placeholder(func() string { return a.T("result.placeholder") }).
-				TextRanges(func() []ui.TextRange {
-					return a.computeRefRanges(a.ResultText.Get())
-				}).
-				Label("ResultEditor").
-				Style(
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Grow(1),
+			s.MinHeight(160),
+			s.Position(s.Relative),
+		).Children(func() {
+			ui.Show(showPreview, func() {
+				mdOpts := &markdown.Options{}
+				ui.ScrollView().Style(
 					s.Width(s.Fill),
-					s.Grow(1),
-					s.MinHeight(160),
-					s.Padding(12),
-					s.FontSize(14),
-					s.LineHeight(1.6),
+					s.Height(s.Fill),
+					s.PaddingLeft(14),
+					s.PaddingRight(14),
+					s.PaddingTop(14),
+					s.PaddingBottom(52),
 					s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
 					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
 					s.BorderWidth(1),
 					s.BorderColor(s.Palette.Border),
-				)
+				).Children(func() {
+					markdown.Stream(a.ResultText, a.StreamingDone, mdOpts)
+				})
+			}, func() {
+				ui.TextArea(a.ResultText).
+					Placeholder(func() string { return a.T("result.placeholder") }).
+					TextRanges(func() []ui.TextRange {
+						return a.computeRefRanges(a.ResultText.Get())
+					}).
+					Label("ResultEditor").
+					Style(
+						s.Width(s.Fill),
+						s.Height(s.Fill),
+						s.PaddingLeft(12),
+						s.PaddingRight(12),
+						s.PaddingTop(10),
+						s.PaddingBottom(48),
+						s.FontSize(func() float32 { return float32(a.FontSizeSig.Get()) + 0.5 }),
+						s.LineHeight(1.6),
+						s.Radius(func() float32 { return TokensFor(a.DarkMode.Get()).CornerRadius }),
+						s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+					)
+			})
+
+			// Floating bottom-left Translate button on Result tab (matching Original tab)
+			ui.Box().Style(
+				s.Position(s.Absolute),
+				s.Left(10),
+				s.Bottom(8),
+				s.ZIndex(5),
+			).Children(func() {
+				ui.Button("").Label("ResultTranslate").Disabled(resEmptyOrBusy).Style(
+					s.PaddingX(9),
+					s.PaddingY(4),
+					s.Gap(5),
+					s.Radius(4),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).EditorBg }),
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+				).OnClick(func() { a.RunResultTranslate() }).Children(func() {
+					ui.Icon(iconTranslate20).Style(s.Size(15, 15))
+					ui.Text(func() string {
+						tgt := core.TranslationLanguageLabel(a.Settings.Get().TranslationTarget, a.UILang.Get())
+						return a.T("editor.translateTo", "lang", tgt)
+					}).Style(s.NoWrap(true), s.FontSize(12))
+				})
+			})
 		})
 	})
 }
 
+func (a *AppState) clarifyOptionRow(selected *ui.Memo[bool], labelFn func() string, onClick func()) {
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.PaddingX(12),
+		s.PaddingY(9),
+		s.Gap(10),
+		s.Align(s.Center),
+		s.Radius(6),
+		s.Cursor(s.CursorPointer),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if selected.Get() {
+				return TokensFor(a.DarkMode.Get()).Accent
+			}
+			return TokensFor(a.DarkMode.Get()).Stroke
+		}),
+		s.Background(func() s.Color {
+			if selected.Get() {
+				return TokensFor(a.DarkMode.Get()).AccentSoft
+			}
+			return TokensFor(a.DarkMode.Get()).EditorBg
+		}),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		animHover,
+	).OnClick(onClick).Children(func() {
+		// Radio indicator circle
+		ui.Box().Style(
+			s.Size(16, 16),
+			s.Radius(8),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.BorderWidth(1.5),
+			s.BorderColor(func() s.Color {
+				if selected.Get() {
+					return TokensFor(a.DarkMode.Get()).Accent
+				}
+				return TokensFor(a.DarkMode.Get()).StrokeStrong
+			}),
+			s.Background(s.Transparent),
+		).Children(func() {
+			ui.Show(selected, func() {
+				ui.Box().Style(
+					s.Size(8, 8),
+					s.Radius(4),
+					s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).Accent }),
+				)
+			})
+		})
+		ui.Text(labelFn).Style(s.FontSize(13.5), s.Grow(1))
+	})
+}
+
+// clarifyPanelView renders a fullscreen overlay covering the whole window, with
+// dynamically sized question cards and strictly vertical one-option-per-line layout.
 func (a *AppState) clarifyPanelView() {
 	ui.Show(a.ClarifyOpen, func() {
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12),
-			s.Gap(10),
-			s.Radius(6),
-			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).CardBg }),
-			s.BorderWidth(1),
-			s.BorderColor(func() s.Color { return TokensFor(a.DarkMode.Get()).AccentBorder }),
-			s.MaxHeight(260),
-			s.Enter(s.Opacity(0), s.Collapse(true)),
-			s.Exit(s.Opacity(0), s.Collapse(true)),
-			animBar,
+		ui.Column().Label("ClarifyOverlay").Style(
+			s.Position(s.Absolute),
+			s.Top(0),
+			s.Left(0),
+			s.Right(0),
+			s.Bottom(0),
+			s.ZIndex(40),
+			s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).WindowBg }),
+			s.Enter(s.Opacity(0), s.Y(8)),
+			s.Exit(s.Opacity(0), s.Y(6)),
+			animPanel,
 		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.T("clarify.title") }).Style(s.FontWeight(s.Semibold), s.FontSize(13.5))
-				fluentSubtleBtn("CloseClarify", iconDismiss16, func() string { return a.T("clarify.close") }, func() {
-					a.ClarifyOpen.Set(false)
+			// Fullscreen Header
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.PaddingX(20),
+				s.PaddingY(14),
+				s.Gap(8),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
+			).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.SpaceBetween), s.Align(s.Center)).Children(func() {
+					ui.Text(func() string { return a.T("clarify.title") }).Style(s.FontWeight(s.Semibold), s.FontSize(16))
+					fluentSubtleBtn("CorrectIntentToggle", iconEdit16, func() string { return a.T("clarify.correctBtn") }, func() {
+						a.ClarifyCorrectOpen.Set(!a.ClarifyCorrectOpen.Peek())
+					})
+				})
+
+				hasIntent := ui.NewMemo(func() bool { return a.ClarifyIntent.Get() != "" })
+				ui.Show(hasIntent, func() {
+					ui.Text(func() string { return a.T("clarify.intent") + a.ClarifyIntent.Get() }).Style(
+						s.FontSize(13),
+						s.TextColor(s.Palette.TextMuted),
+					)
+				})
+
+				ui.Show(a.ClarifyCorrectOpen, func() {
+					ui.TextInput(a.ClarifyCorrect).
+						Placeholder(func() string { return a.T("clarify.correction") }).
+						Style(s.Width(s.Fill))
 				})
 			})
 
-			hasIntent := ui.NewMemo(func() bool { return a.ClarifyIntent.Get() != "" })
-			ui.Show(hasIntent, func() {
-				ui.Text(func() string { return a.T("clarify.intent") + a.ClarifyIntent.Get() }).Style(
-					s.FontSize(12.5),
-					s.TextColor(s.Palette.TextMuted),
-				)
-			})
-
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				ui.Column().Style(s.Gap(10)).Children(func() {
+			// Scrollable body with dynamically sized question cards (no fixed height cap!)
+			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.PaddingX(24),
+					s.PaddingY(18),
+					s.Gap(16),
+					s.MaxWidth(760),
+				).Children(func() {
 					ui.For(a.ClarifyQuestions, func(q core.ClarifyQuestion) int { return q.No }, func(q core.ClarifyQuestion) {
 						qKey := fmt.Sprintf("%d", q.No)
 						customSig := ui.NewSignal("")
-						ui.Column().Style(s.Gap(6)).Children(func() {
-							ui.Text(fmt.Sprintf("%d. %s", q.No, q.Question)).Style(s.FontSize(13), s.FontWeight(s.Medium))
-							ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+						ui.Watch(func() string { return customSig.Get() }, func(v, prev string) {
+							if v == prev {
+								return
+							}
+							trimmed := strings.TrimSpace(v)
+							if trimmed != "" {
+								m := copyAnswers(a.ClarifyAnswers.Peek())
+								m[qKey] = core.ClarifyAnswer{State: core.AnswerCustom, Value: trimmed}
+								a.ClarifyAnswers.Set(m)
+							}
+						})
+
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Padding(16),
+							s.Gap(10),
+							s.Radius(8),
+							s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).CardBg }),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+						).Children(func() {
+							ui.Text(fmt.Sprintf("%d. %s", q.No, q.Question)).Style(
+								s.FontSize(14.5),
+								s.FontWeight(s.Semibold),
+								s.LineHeight(1.5),
+							)
+
+							// Strictly vertical: ONE option per line
+							ui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 								for _, opt := range q.Options {
 									optVal := opt
 									selected := ui.NewMemo(func() bool {
 										ans, ok := a.ClarifyAnswers.Get()[qKey]
 										return ok && ans.State == core.AnswerChosen && ans.Value == optVal
 									})
-									ui.Button(optVal).Style(
-										s.When(selected, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
-									).OnClick(func() {
+									a.clarifyOptionRow(selected, func() string { return optVal }, func() {
 										m := copyAnswers(a.ClarifyAnswers.Peek())
 										m[qKey] = core.ClarifyAnswer{State: core.AnswerChosen, Value: optVal}
 										a.ClarifyAnswers.Set(m)
 									})
 								}
+
+								// Subtle separator before fixed actions
+								ui.Divider()
+
 								delegated := ui.NewMemo(func() bool {
 									ans, ok := a.ClarifyAnswers.Get()[qKey]
 									return ok && ans.State == core.AnswerDelegated
 								})
-								ui.Button(func() string { return a.T("clarify.delegate") }).Style(
-									s.When(delegated, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.BorderColor(s.Palette.Accent)),
-								).OnClick(func() {
+								a.clarifyOptionRow(delegated, func() string { return a.T("clarify.delegate") }, func() {
 									m := copyAnswers(a.ClarifyAnswers.Peek())
 									m[qKey] = core.ClarifyAnswer{State: core.AnswerDelegated}
 									a.ClarifyAnswers.Set(m)
 								})
-							})
-							ui.TextInput(customSig).Placeholder(func() string { return a.T("clarify.custom") }).OnSubmit(func() {
-								if v := strings.TrimSpace(customSig.Peek()); v != "" {
+
+								isCustom := ui.NewMemo(func() bool {
+									ans, ok := a.ClarifyAnswers.Get()[qKey]
+									return ok && ans.State == core.AnswerCustom
+								})
+								a.clarifyOptionRow(isCustom, func() string { return a.T("clarify.custom") }, func() {
 									m := copyAnswers(a.ClarifyAnswers.Peek())
-									m[qKey] = core.ClarifyAnswer{State: core.AnswerCustom, Value: v}
+									m[qKey] = core.ClarifyAnswer{State: core.AnswerCustom, Value: strings.TrimSpace(customSig.Peek())}
 									a.ClarifyAnswers.Set(m)
-								}
-							}).Style(s.Width(s.Fill))
+								})
+								ui.Show(isCustom, func() {
+									ui.TextInput(customSig).
+										Placeholder(func() string { return a.T("clarify.customPh") }).
+										Style(s.Width(s.Fill), s.MarginTop(2))
+								})
+							})
 						})
 					})
-					ui.TextInput(a.ClarifyCorrect).Placeholder(func() string { return a.T("clarify.correction") }).Style(s.Width(s.Fill))
 				})
 			})
 
-			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8)).Children(func() {
-				fluentOutlineBtn("SkipClarify", nil, func() string { return a.T("clarify.skip") }, func() { a.SubmitClarify(true) })
-				ui.PrimaryButton(func() string { return a.T("clarify.submit") }).OnClick(func() { a.SubmitClarify(false) })
+			// Fullscreen Footer
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.PaddingX(20),
+				s.PaddingY(12),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(8),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(s.Palette.Border),
+				s.Background(func() s.Color { return TokensFor(a.DarkMode.Get()).BarBg }),
+			).Children(func() {
+				ui.Text(func() string { return a.T("clarify.unansweredHint") }).Style(
+					s.FontSize(12),
+					s.TextColor(s.Palette.TextMuted),
+				)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					fluentOutlineBtn("SkipClarify", nil, func() string { return a.T("clarify.skip") }, func() { a.SubmitClarify(true) })
+					fluentOutlineBtn("CloseClarify", nil, func() string { return a.T("clarify.close") }, func() { a.ClarifyOpen.Set(false) })
+					ui.PrimaryButton(func() string { return a.T("clarify.submit") }).Label("SubmitClarify").OnClick(func() { a.SubmitClarify(false) })
+				})
 			})
 		})
 	})
@@ -1339,32 +1514,65 @@ func (a *AppState) clarifyPanelView() {
 // Row 2: [整理碎碎念] [优化表达]  <spacer>  [Prompt 库] [优化提示词 (Primary)] [复制提示词]
 func (a *AppState) bottomBarView() {
 	modeIdx := ui.NewSignal(1) // 0=markdown, 1=auto, 2=simple
-	switch core.Mode(a.Mode.Peek()) {
-	case core.ModeMarkdown:
-		modeIdx.Set(0)
-	case core.ModeSimple:
-		modeIdx.Set(2)
-	default:
-		modeIdx.Set(1)
+	modeToIdx := func(m string) int {
+		switch core.Mode(m) {
+		case core.ModeMarkdown:
+			return 0
+		case core.ModeSimple:
+			return 2
+		default:
+			return 1
+		}
 	}
-	ui.Watch(func() int { return modeIdx.Get() }, func(idx, _ int) {
+	initIdx := modeToIdx(a.Mode.Peek())
+	modeIdx.Set(initIdx)
+	lastProgIdx := initIdx
+
+	ui.Watch(func() int { return modeIdx.Get() }, func(idx, prev int) {
+		if idx == prev {
+			return
+		}
+		// Skip if this change came from programmatic a.Mode.Set sync
+		if idx == lastProgIdx {
+			return
+		}
+		lastProgIdx = idx
+		var newMode string
 		switch idx {
 		case 0:
-			a.Mode.Set(string(core.ModeMarkdown))
+			newMode = string(core.ModeMarkdown)
 		case 2:
-			a.Mode.Set(string(core.ModeSimple))
+			newMode = string(core.ModeSimple)
 		default:
-			a.Mode.Set(string(core.ModeAuto))
+			newMode = string(core.ModeAuto)
+		}
+		a.Mode.Set(newMode)
+
+		// On Result tab with an active optimization result, clicking Markdown or 简单
+		// switches the result directly via prefix-cached follow-up while keeping the config!
+		if (idx == 0 || idx == 2) &&
+			a.ActiveTab.Peek() == 1 &&
+			strings.TrimSpace(a.ResultText.Peek()) != "" &&
+			a.Session != nil &&
+			!a.Busy.Peek() {
+			sel := a.ActivePromptSnap
+			isTpl := sel != nil && sel.Mode == core.PromptModeTemplate
+			if !isTpl {
+				target := core.ResolvedSimple
+				if idx == 0 {
+					target = core.ResolvedMarkdown
+				}
+				if core.ResolvedMode(a.ResolvedMode.Peek()) != target {
+					a.SwitchResultMode(target)
+				}
+			}
 		}
 	})
 	ui.Watch(func() string { return a.Mode.Get() }, func(m, _ string) {
-		switch core.Mode(m) {
-		case core.ModeMarkdown:
-			modeIdx.Set(0)
-		case core.ModeSimple:
-			modeIdx.Set(2)
-		default:
-			modeIdx.Set(1)
+		idx := modeToIdx(m)
+		lastProgIdx = idx
+		if modeIdx.Peek() != idx {
+			modeIdx.Set(idx)
 		}
 	})
 

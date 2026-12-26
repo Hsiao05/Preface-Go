@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ type Host interface {
 // PendingProtectedReplace holds a text transform result awaiting user confirmation because protected tokens changed.
 type PendingProtectedReplace struct {
 	Action string // tidy | expression | translate
+	Target string // "intent" | "result"
 	Result string
 	Issues []core.ProtectedTokenIssue
 }
@@ -76,11 +78,12 @@ type AppState struct {
 	ResolvedMode     *ui.Signal[string]
 	StreamingDone    *ui.Signal[bool]
 	UsageText        *ui.Signal[string]
-	ClarifyOpen      *ui.Signal[bool]
-	ClarifyIntent    *ui.Signal[string]
-	ClarifyQuestions *ui.Signal[[]core.ClarifyQuestion]
-	ClarifyAnswers   *ui.Signal[map[string]core.ClarifyAnswer]
-	ClarifyCorrect   *ui.Signal[string]
+	ClarifyOpen        *ui.Signal[bool]
+	ClarifyIntent      *ui.Signal[string]
+	ClarifyQuestions   *ui.Signal[[]core.ClarifyQuestion]
+	ClarifyAnswers     *ui.Signal[map[string]core.ClarifyAnswer]
+	ClarifyCorrect     *ui.Signal[string]
+	ClarifyCorrectOpen *ui.Signal[bool]
 	Session          *core.OptimizationState
 	ActivePromptSnap *core.PromptSelection
 	FallbackStreak   int
@@ -172,14 +175,22 @@ type AppState struct {
 	StyleIsStyleKind *ui.Signal[bool]
 	StyleSaveMsg     *ui.Signal[string]
 	GeneralSaveMsg   *ui.Signal[string]
-	HistorySnaps     *ui.Signal[[]store.DraftSnapshot]
-	ShortcutInput    *ui.Signal[string]
-	TransTargetInput *ui.Signal[string]
-	AutoLaunchSig    *ui.Signal[bool]
-	ShowTokenSig     *ui.Signal[bool]
-	ThemeChoice      *ui.Signal[string]
-	CorpusInfoChoice *ui.Signal[string]
-	MaxQuestionsStr  *ui.Signal[string]
+	HistorySnaps      *ui.Signal[[]store.DraftSnapshot]
+	ShortcutInput     *ui.Signal[string]
+	ShortcutRecording *ui.Signal[bool]
+	ModelPresetSig    *ui.Signal[string]
+	ZoomSig           *ui.Signal[float64]
+	FontFamilySig     *ui.Signal[string]
+	FontSizeSig       *ui.Signal[float64]
+	SystemFonts       []string
+	TransTargetInput  *ui.Signal[string]
+	TransPresetSig    *ui.Signal[string]
+	TransCustomSig    *ui.Signal[string]
+	AutoLaunchSig     *ui.Signal[bool]
+	ShowTokenSig      *ui.Signal[bool]
+	ThemeChoice       *ui.Signal[string]
+	CorpusInfoChoice  *ui.Signal[string]
+	MaxQuestionsStr   *ui.Signal[string]
 
 	mu           sync.Mutex
 	cancelRun    context.CancelFunc
@@ -236,6 +247,37 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		resEdited = draft.Result.EditedByUser
 	}
 
+	sysFonts := append([]string{""}, store.ListSystemFonts()...)
+	if cfg.FontFamily != "" {
+		found := false
+		for _, f := range sysFonts {
+			if f == cfg.FontFamily {
+				found = true
+				break
+			}
+		}
+		if !found {
+			sysFonts = append(sysFonts, cfg.FontFamily)
+		}
+	}
+	transPreset := "__custom"
+	transCustom := cfg.TranslationTarget
+	for _, l := range core.TranslationLanguages {
+		if l.ID == cfg.TranslationTarget {
+			transPreset = l.ID
+			transCustom = ""
+			break
+		}
+	}
+	zoom := cfg.Zoom
+	if zoom < 0.7 || zoom > 1.5 {
+		zoom = 1
+	}
+	fontSize := cfg.FontSize
+	if fontSize < 11 || fontSize > 22 {
+		fontSize = 13.5
+	}
+
 	stApp := &AppState{
 		Store:            st,
 		LLM:              llm.NewClient(),
@@ -265,11 +307,12 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		ResolvedMode:     ui.NewSignal(""),
 		StreamingDone:    ui.NewSignal(true),
 		UsageText:        ui.NewSignal(""),
-		ClarifyOpen:      ui.NewSignal(false),
-		ClarifyIntent:    ui.NewSignal(""),
-		ClarifyQuestions: ui.NewSignalFunc([]core.ClarifyQuestion(nil), nil),
-		ClarifyAnswers:   ui.NewSignalFunc(map[string]core.ClarifyAnswer{}, nil),
-		ClarifyCorrect:   ui.NewSignal(""),
+		ClarifyOpen:        ui.NewSignal(false),
+		ClarifyIntent:      ui.NewSignal(""),
+		ClarifyQuestions:   ui.NewSignalFunc([]core.ClarifyQuestion(nil), nil),
+		ClarifyAnswers:     ui.NewSignalFunc(map[string]core.ClarifyAnswer{}, nil),
+		ClarifyCorrect:     ui.NewSignal(""),
+		ClarifyCorrectOpen: ui.NewSignal(false),
 		Session:          draft.Optimization,
 		FallbackStreak:   draft.FallbackStreak,
 		AtOpen:           ui.NewSignal(false),
@@ -341,14 +384,22 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		StyleIsStyleKind: ui.NewSignal(false),
 		StyleSaveMsg:     ui.NewSignal(""),
 		GeneralSaveMsg:   ui.NewSignal(""),
-		HistorySnaps:     ui.NewSignalFunc([]store.DraftSnapshot(nil), nil),
-		ShortcutInput:    ui.NewSignal(cfg.Shortcut),
-		TransTargetInput: ui.NewSignal(cfg.TranslationTarget),
-		AutoLaunchSig:    ui.NewSignal(cfg.AutoLaunch),
-		ShowTokenSig:     ui.NewSignal(cfg.ShowTokenUsage),
-		ThemeChoice:      ui.NewSignal(cfg.Theme),
-		CorpusInfoChoice: ui.NewSignal(cfg.CorpusInfo),
-		MaxQuestionsStr:  ui.NewSignal(fmt.Sprintf("%d", cfg.MaxQuestions)),
+		HistorySnaps:      ui.NewSignalFunc([]store.DraftSnapshot(nil), nil),
+		ShortcutInput:     ui.NewSignal(cfg.Shortcut),
+		ShortcutRecording: ui.NewSignal(false),
+		ModelPresetSig:    ui.NewSignal("deepseek"),
+		ZoomSig:           ui.NewSignal(zoom),
+		FontFamilySig:     ui.NewSignal(cfg.FontFamily),
+		FontSizeSig:       ui.NewSignal(fontSize),
+		SystemFonts:       sysFonts,
+		TransTargetInput:  ui.NewSignal(cfg.TranslationTarget),
+		TransPresetSig:    ui.NewSignal(transPreset),
+		TransCustomSig:    ui.NewSignal(transCustom),
+		AutoLaunchSig:     ui.NewSignal(cfg.AutoLaunch),
+		ShowTokenSig:      ui.NewSignal(cfg.ShowTokenUsage),
+		ThemeChoice:       ui.NewSignal(cfg.Theme),
+		CorpusInfoChoice:  ui.NewSignal(cfg.CorpusInfo),
+		MaxQuestionsStr:   ui.NewSignal(fmt.Sprintf("%d", cfg.MaxQuestions)),
 	}
 
 	if draft.Optimization != nil {
@@ -861,6 +912,7 @@ func (a *AppState) loadDraftIntoSignals(d core.Draft) {
 	a.ClarifyQuestions.Set(nil)
 	a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
 	a.ClarifyCorrect.Set("")
+	a.ClarifyCorrectOpen.Set(false)
 	a.UsageText.Set("")
 	if d.Result != nil && d.Result.Text != "" {
 		a.ResultText.Set(d.Result.Text)
@@ -1136,6 +1188,7 @@ func (a *AppState) Optimize() {
 				a.ClarifyQuestions.Set(parsed.Questions)
 				a.ClarifyAnswers.Set(map[string]core.ClarifyAnswer{})
 				a.ClarifyCorrect.Set("")
+				a.ClarifyCorrectOpen.Set(false)
 				a.ClarifyOpen.Set(true)
 				a.Busy.Set(false)
 				a.StreamingDone.Set(true)
@@ -1367,9 +1420,17 @@ func (a *AppState) SwitchResultMode(target core.ResolvedMode) {
 	}()
 }
 
-// RunTextTransform executes Tidy / PolishExpression / Translate with protected-token confirmation.
+// RunTextTransform executes Tidy / PolishExpression / Translate on IntentText with protected-token confirmation.
 func (a *AppState) RunTextTransform(action string) {
-	source := strings.TrimSpace(a.IntentText.Peek())
+	a.runTransformOn("intent", action, strings.TrimSpace(a.IntentText.Peek()))
+}
+
+// RunResultTranslate translates ResultText into the user's configured target language in-place.
+func (a *AppState) RunResultTranslate() {
+	a.runTransformOn("result", "translate", strings.TrimSpace(a.ResultText.Peek()))
+}
+
+func (a *AppState) runTransformOn(target, action, source string) {
 	if source == "" {
 		return
 	}
@@ -1428,18 +1489,33 @@ func (a *AppState) RunTextTransform(action string) {
 			}
 			a.Busy.Set(false)
 			if len(issues) > 0 {
-				a.PendingReplace.Set(&PendingProtectedReplace{Action: action, Result: out, Issues: issues})
+				a.PendingReplace.Set(&PendingProtectedReplace{Action: action, Target: target, Result: out, Issues: issues})
 				a.ShowProtectedDlg.Set(true)
 				return
 			}
-			a.ApplyTransformedText(out)
+			a.ApplyTransformedTextTo(target, out)
 		})
 	}()
 }
 
 func (a *AppState) ApplyTransformedText(text string) {
+	target := "intent"
+	if p := a.PendingReplace.Peek(); p != nil && p.Target != "" {
+		target = p.Target
+	}
+	a.ApplyTransformedTextTo(target, text)
+}
+
+func (a *AppState) ApplyTransformedTextTo(target, text string) {
 	a.ShowProtectedDlg.Set(false)
 	a.PendingReplace.Set(nil)
+	if target == "result" {
+		a.ResultText.Set(text)
+		a.ResultEdited = true
+		a.ActiveTab.Set(1)
+		a.PersistDraft()
+		return
+	}
 	a.IntentText.Set(text)
 	a.ActiveTab.Set(0)
 	a.MarkResultStaleIfNeeded()
@@ -1772,6 +1848,7 @@ func (a *AppState) loadSelectedProfileForm(pf store.ProfilesFile) {
 		a.ProfModel.Set("deepseek-chat")
 		a.ProfAPIKey.Set("")
 		a.ProfHasKey.Set(false)
+		a.ModelPresetSig.Set("deepseek")
 		return
 	}
 	a.SelectedProfID.Set(p.ID)
@@ -1781,6 +1858,33 @@ func (a *AppState) loadSelectedProfileForm(pf store.ProfilesFile) {
 	a.ProfModel.Set(p.Model)
 	a.ProfAPIKey.Set("")
 	a.ProfHasKey.Set(a.Store.Secrets().Has(p.ID))
+	a.ModelPresetSig.Set(core.MatchTextModelPreset(p.BaseURL, p.Format))
+}
+
+// ApplyTextModelPreset populates Format, BaseURL, Model (and Name if blank/default) from a preset.
+func (a *AppState) ApplyTextModelPreset(presetID string) {
+	a.ModelPresetSig.Set(presetID)
+	for _, p := range core.TextModelPresets {
+		if p.ID == presetID && p.ID != "custom" {
+			curName := strings.TrimSpace(a.ProfName.Peek())
+			replaceName := curName == "" || curName == "New Model" || curName == "Model"
+			if !replaceName {
+				for _, other := range core.TextModelPresets {
+					if other.Name == curName {
+						replaceName = true
+						break
+					}
+				}
+			}
+			if replaceName {
+				a.ProfName.Set(p.Name)
+			}
+			a.ProfFormat.Set(string(p.Format))
+			a.ProfBaseURL.Set(p.BaseURL)
+			a.ProfModel.Set(p.Model)
+			return
+		}
+	}
 }
 
 func (a *AppState) SelectProfile(id string) {
@@ -2005,12 +2109,106 @@ func (a *AppState) ApplySpeechPreset(presetID string) {
 	}
 }
 
+// EffectiveTransTarget resolves the dropdown preset + optional custom language input.
+func (a *AppState) EffectiveTransTarget() string {
+	preset := a.TransPresetSig.Peek()
+	if preset != "" && preset != "__custom" {
+		return core.SanitizeTranslationTarget(preset)
+	}
+	if custom := strings.TrimSpace(a.TransCustomSig.Peek()); custom != "" {
+		return core.SanitizeTranslationTarget(custom)
+	}
+	return core.DefaultTransTarget
+}
+
+// ChangeZoom steps UI zoom between 0.7 and 1.5 (delta == 0 resets to 1.0).
+func (a *AppState) ChangeZoom(delta float64) {
+	next := 1.0
+	if delta != 0 {
+		next = math.Round((a.ZoomSig.Peek()+delta)*10) / 10
+	}
+	if next < 0.7 {
+		next = 0.7
+	}
+	if next > 1.5 {
+		next = 1.5
+	}
+	a.ZoomSig.Set(next)
+	a.ApplyGeneralSettings()
+}
+
+// ChangeFontSize steps UI & editor font size between 11 and 22 (delta == 0 resets to 13.5).
+func (a *AppState) ChangeFontSize(delta float64) {
+	next := 13.5
+	if delta != 0 {
+		next = math.Round((a.FontSizeSig.Peek()+delta)*2) / 2
+	}
+	if next < 11 {
+		next = 11
+	}
+	if next > 22 {
+		next = 22
+	}
+	a.FontSizeSig.Set(next)
+	a.ApplyGeneralSettings()
+}
+
+// ResetSettingField restores a single General setting to its default value and auto-saves.
+func (a *AppState) ResetSettingField(field string) {
+	def := store.DefaultSettings()
+	switch field {
+	case "uiLanguage":
+		a.UILang.Set(def.UILanguage)
+	case "theme":
+		a.ThemeChoice.Set(def.Theme)
+	case "shortcut":
+		a.ShortcutRecording.Set(false)
+		a.ShortcutInput.Set(def.Shortcut)
+	case "zoom":
+		a.ZoomSig.Set(def.Zoom)
+	case "fontFamily":
+		a.FontFamilySig.Set(def.FontFamily)
+	case "fontSize":
+		a.FontSizeSig.Set(def.FontSize)
+	case "translationTarget":
+		a.TransPresetSig.Set(def.TranslationTarget)
+		a.TransCustomSig.Set("")
+		a.TransTargetInput.Set(def.TranslationTarget)
+	case "corpusInfo":
+		a.CorpusInfoChoice.Set(def.CorpusInfo)
+	case "maxQuestions":
+		a.MaxQuestionsStr.Set(fmt.Sprintf("%d", def.MaxQuestions))
+	case "autoLaunch":
+		a.AutoLaunchSig.Set(def.AutoLaunch)
+	case "alwaysOnTop":
+		a.AlwaysOnTop.Set(def.AlwaysOnTop)
+	case "showTokenUsage":
+		a.ShowTokenSig.Set(def.ShowTokenUsage)
+	}
+	a.ApplyGeneralSettings()
+}
+
 func (a *AppState) ApplyGeneralSettings() {
 	cfg := a.Settings.Peek()
 	cfg.UILanguage = a.UILang.Peek()
 	cfg.Theme = a.ThemeChoice.Peek()
 	cfg.Shortcut = strings.TrimSpace(a.ShortcutInput.Peek())
-	cfg.TranslationTarget = core.SanitizeTranslationTarget(a.TransTargetInput.Peek())
+	cfg.Zoom = a.ZoomSig.Peek()
+	if cfg.Zoom < 0.7 || cfg.Zoom > 1.5 {
+		cfg.Zoom = 1
+	}
+	cfg.FontFamily = a.FontFamilySig.Peek()
+	cfg.FontSize = a.FontSizeSig.Peek()
+	if cfg.FontSize < 11 || cfg.FontSize > 22 {
+		cfg.FontSize = 13.5
+	}
+	effTrans := a.EffectiveTransTarget()
+	cfg.TranslationTarget = effTrans
+	if a.TransTargetInput.Peek() != effTrans {
+		a.suppressSave = true
+		a.TransTargetInput.Set(effTrans)
+		a.suppressSave = false
+	}
 	cfg.AutoLaunch = a.AutoLaunchSig.Peek()
 	cfg.AlwaysOnTop = a.AlwaysOnTop.Peek()
 	cfg.ShowTokenUsage = a.ShowTokenSig.Peek()
@@ -2035,9 +2233,7 @@ func (a *AppState) ApplyGeneralSettings() {
 	if a.Host != nil {
 		a.Host.SetAlwaysOnTop(cfg.AlwaysOnTop)
 		_ = a.Host.SetOpenAtLogin(cfg.AutoLaunch)
-		if cfg.Shortcut != "" {
-			_ = a.Host.RegisterShortcut(cfg.Shortcut)
-		}
+		_ = a.Host.RegisterShortcut(cfg.Shortcut)
 		a.Host.RefreshTrayLanguage(cfg.UILanguage)
 	}
 	a.GeneralSaveMsg.Set(a.TPeek("settings.autoSaved"))

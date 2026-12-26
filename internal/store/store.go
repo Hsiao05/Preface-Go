@@ -31,6 +31,8 @@ type Settings struct {
 	AlwaysOnTop              bool           `json:"alwaysOnTop"`
 	Theme                    string         `json:"theme"` // system | light | dark
 	Zoom                     float64        `json:"zoom"`
+	FontFamily               string         `json:"fontFamily"` // "" = system default
+	FontSize                 float64        `json:"fontSize"`   // 0 or 13.5 = default
 	UILanguage               string         `json:"uiLanguage"` // zh | en
 	TranslationTarget        string         `json:"translationTarget"`
 	DefaultTarget            core.Target    `json:"defaultTarget"`
@@ -59,6 +61,8 @@ func DefaultSettings() Settings {
 		AlwaysOnTop:              false,
 		Theme:                    "system",
 		Zoom:                     1,
+		FontFamily:               "",
+		FontSize:                 13.5,
 		UILanguage:               "zh",
 		TranslationTarget:        "en",
 		DefaultTarget:            core.TargetLocal,
@@ -272,6 +276,9 @@ func (s *Store) LoadSettings() Settings {
 	}
 	if cfg.Zoom < 0.7 || cfg.Zoom > 1.5 {
 		cfg.Zoom = 1
+	}
+	if cfg.FontSize < 11 || cfg.FontSize > 22 {
+		cfg.FontSize = 13.5
 	}
 	if cfg.UILanguage != "en" {
 		cfg.UILanguage = "zh"

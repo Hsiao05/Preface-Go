@@ -85,3 +85,15 @@ func TestStoreDraftsAndElectronImport(t *testing.T) {
 		t.Fatalf("snapshot mismatch: %+v", snaps)
 	}
 }
+
+func TestListSystemFonts(t *testing.T) {
+	fonts := ListSystemFonts()
+	if len(fonts) == 0 {
+		t.Log("no system fonts enumerated in this environment (non-fatal)")
+	}
+	for i := 1; i < len(fonts); i++ {
+		if fonts[i] == "" {
+			t.Fatalf("empty font name at index %d", i)
+		}
+	}
+}
