@@ -4,6 +4,8 @@
 
 Pure-Go, zero-CGO, GPU-rendered Native UI rewrite of [Preface](https://github.com/Hsiao05/Preface) built with [MyGo](https://github.com/egoist/mygo) (`v1.0.0-beta.16`).
 
+<img width="2940" height="1076" alt="preface go" src="https://github.com/user-attachments/assets/fa1e9bf9-77f0-4256-931b-bcd7ae104cdc" />
+
 ## Highlights
 
 - **Ultra-low footprint**: ~20 MB single pure-Go binary with zero WebView / zero Chromium / zero Node.js runtime.
