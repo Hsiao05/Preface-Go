@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"preface-go/internal/core"
 	"preface-go/internal/store"
 	"preface-go/internal/uiapp"
 )
@@ -22,11 +23,15 @@ var appIconPNG []byte
 var trayIconPNG []byte
 
 type desktopHost struct {
-	mu             sync.Mutex
-	win            *mygo.Window
-	tray           *mygo.Tray
-	appState       *uiapp.AppState
-	registeredAcc  string
+	mu              sync.Mutex
+	win             *mygo.Window
+	tray            *mygo.Tray
+	appState        *uiapp.AppState
+	registeredAcc   string
+	trayLang        string
+	trayShortcut    string
+	trayIconStyle   string
+	hideDock        bool
 }
 
 func (h *desktopHost) PickFiles() ([]string, error) {
@@ -131,14 +136,23 @@ func (h *desktopHost) toggleWindow() {
 		return
 	}
 	if win.IsVisible() && win.IsFocused() {
-		win.Hide()
+		h.hideWindow()
 		return
 	}
-	if win.IsMinimized() {
-		win.Restore()
+	h.showWindow()
+}
+
+func (h *desktopHost) hideWindow() {
+	h.mu.Lock()
+	win := h.win
+	hideDock := h.hideDock
+	h.mu.Unlock()
+	if win != nil {
+		win.Hide()
 	}
-	win.Show()
-	win.Focus()
+	if runtime.GOOS == "darwin" && hideDock {
+		mygo.App.Dock.Hide()
+	}
 }
 
 func (h *desktopHost) showWindow() {
@@ -148,6 +162,9 @@ func (h *desktopHost) showWindow() {
 	if win == nil {
 		return
 	}
+	if runtime.GOOS == "darwin" {
+		mygo.App.Dock.Show()
+	}
 	if win.IsMinimized() {
 		win.Restore()
 	}
@@ -155,10 +172,13 @@ func (h *desktopHost) showWindow() {
 	win.Focus()
 }
 
-func (h *desktopHost) buildTrayMenu(lang string) *mygo.Menu {
+func (h *desktopHost) buildTrayMenu(lang, shortcut string) *mygo.Menu {
 	showLbl, settingsLbl, quitLbl := "显示 / 隐藏窗口", "设置", "退出 序 · Preface Go"
 	if lang == "en" {
 		showLbl, settingsLbl, quitLbl = "Show / Hide Window", "Settings", "Quit Preface Go"
+	}
+	if lbl := core.FormatMenuShortcutLabel(shortcut, runtime.GOOS, lang); lbl != "" {
+		showLbl = showLbl + " (" + lbl + ")"
 	}
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{
@@ -185,27 +205,78 @@ func (h *desktopHost) buildTrayMenu(lang string) *mygo.Menu {
 	})
 }
 
-func (h *desktopHost) RefreshTrayLanguage(lang string) {
+func (h *desktopHost) RefreshTrayMenu(lang, shortcut string) {
 	h.mu.Lock()
+	h.trayLang = lang
+	h.trayShortcut = shortcut
 	tray := h.tray
 	h.mu.Unlock()
 	if tray != nil {
-		tray.SetMenu(h.buildTrayMenu(lang))
+		tray.SetMenu(h.buildTrayMenu(lang, shortcut))
 	}
 }
 
-func (h *desktopHost) SetTrayIconStyle(style string) {
+func (h *desktopHost) resolveTrayIcon(style string, trayDark bool) ([]byte, bool) {
+	if style == "auto" {
+		if runtime.GOOS == "darwin" {
+			// Native macOS Template Image: macOS tints knocked-out black PNG automatically
+			// to match every other system menu bar icon across light/dark wallpapers & displays.
+			pngBytes, err := uiapp.BuildTrayIconPNG(appIconPNG, "black")
+			if err != nil {
+				return trayIconPNG, true
+			}
+			return pngBytes, true
+		}
+		// Windows / Linux: adapt monochrome color to taskbar darkness automatically
+		eff := "black"
+		if trayDark {
+			eff = "white"
+		}
+		pngBytes, err := uiapp.BuildTrayIconPNG(appIconPNG, eff)
+		if err != nil {
+			return trayIconPNG, false
+		}
+		return pngBytes, false
+	}
+	pngBytes, err := uiapp.BuildTrayIconPNG(appIconPNG, style)
+	if err != nil {
+		return trayIconPNG, false
+	}
+	return pngBytes, false
+}
+
+func (h *desktopHost) applyTrayIcon() {
 	h.mu.Lock()
 	tray := h.tray
+	style := h.trayIconStyle
 	h.mu.Unlock()
 	if tray == nil {
 		return
 	}
-	pngBytes, err := uiapp.BuildTrayIconPNG(appIconPNG, style)
-	if err != nil {
-		pngBytes = trayIconPNG
+	pngBytes, isTemplate := h.resolveTrayIcon(style, tray.Dark())
+	_ = tray.SetIcon(pngBytes, isTemplate)
+}
+
+func (h *desktopHost) SetTrayIconStyle(style string) {
+	h.mu.Lock()
+	h.trayIconStyle = style
+	h.mu.Unlock()
+	h.applyTrayIcon()
+}
+
+func (h *desktopHost) SetHideDockWhenHidden(on bool) {
+	h.mu.Lock()
+	h.hideDock = on
+	win := h.win
+	h.mu.Unlock()
+	if runtime.GOOS != "darwin" {
+		return
 	}
-	tray.SetIcon(pngBytes, false)
+	if on && win != nil && !win.IsVisible() {
+		mygo.App.Dock.Hide()
+	} else {
+		mygo.App.Dock.Show()
+	}
 }
 
 func main() {
@@ -232,6 +303,12 @@ func main() {
 		host.appState = appState
 
 		cfg := st.LoadSettings()
+		host.mu.Lock()
+		host.trayLang = cfg.UILanguage
+		host.trayShortcut = cfg.Shortcut
+		host.trayIconStyle = cfg.TrayIconStyle
+		host.hideDock = cfg.HideDockWhenHidden
+		host.mu.Unlock()
 		if cfg.Theme == "system" {
 			appState.DarkMode.Set(mygo.Theme.IsDark())
 		}
@@ -277,7 +354,14 @@ func main() {
 			appState.PersistDraft()
 			if !e.Quitting {
 				e.PreventDefault()
-				win.Hide()
+				host.hideWindow()
+			}
+		})
+
+		// macOS: clicking the Dock icon when no window is visible re-opens & focuses the main window
+		mygo.App.OnActivate(func(hasVisibleWindows bool) {
+			if !hasVisibleWindows {
+				host.showWindow()
 			}
 		})
 
@@ -295,23 +379,23 @@ func main() {
 		win.OnResize(saveBounds)
 		win.OnMove(saveBounds)
 
-		// System tray / menu bar icon (respects saved color / black / white style)
-		initTrayIcon, err := uiapp.BuildTrayIconPNG(appIconPNG, cfg.TrayIconStyle)
-		if err != nil {
-			initTrayIcon = trayIconPNG
-		}
+		// System tray / menu bar icon (supports auto template / color / black / white)
+		initTrayIcon, initTemplate := host.resolveTrayIcon(cfg.TrayIconStyle, mygo.Theme.IsDark())
 		tray, err := mygo.NewTray(mygo.TrayOptions{
 			ID:             appID,
 			Icon:           initTrayIcon,
-			IconIsTemplate: false,
+			IconIsTemplate: initTemplate,
 			ToolTip:        "序 · Preface Go",
-			Menu:           host.buildTrayMenu(cfg.UILanguage),
+			Menu:           host.buildTrayMenu(cfg.UILanguage, cfg.Shortcut),
 		})
 		if err == nil {
 			host.mu.Lock()
 			host.tray = tray
 			host.mu.Unlock()
 			tray.OnClick(func() { host.toggleWindow() })
+			tray.OnAppearanceChange(func() { host.applyTrayIcon() })
+			// Re-apply once native tray bar darkness is known
+			host.applyTrayIcon()
 		}
 
 		// Global shortcut with automatic fallback (non-fatal on Wayland / conflicts)
@@ -320,6 +404,7 @@ func main() {
 			_ = st.SaveSettings(cfg)
 			appState.Settings.Set(cfg)
 			appState.ShortcutInput.Set(actual)
+			host.RefreshTrayMenu(cfg.UILanguage, actual)
 		}
 
 		// Follow OS dark/light theme changes when Theme == "system"

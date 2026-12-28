@@ -237,6 +237,12 @@ func TestFormatShortcutLabelCrossPlatform(t *testing.T) {
 	if got := FormatShortcutLabel("CommandOrControl+Alt+Space", "windows", "en"); got != "Ctrl + Alt + Space" {
 		t.Fatalf("windows en space label mismatch: %q", got)
 	}
+	if got := FormatMenuShortcutLabel("CommandOrControl+Alt+X", "darwin", "zh"); got != "⌘ + ⌥ + X" {
+		t.Fatalf("darwin menu shortcut mismatch: %q", got)
+	}
+	if got := FormatMenuShortcutLabel("CommandOrControl+Alt+X", "windows", "zh"); got != "Ctrl + Alt + X" {
+		t.Fatalf("windows menu shortcut mismatch: %q", got)
+	}
 }
 
 func TestTextModelPresets(t *testing.T) {

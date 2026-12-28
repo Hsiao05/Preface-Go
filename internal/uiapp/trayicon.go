@@ -25,7 +25,7 @@ func BuildTrayIconPNG(srcPNG []byte, style string) ([]byte, error) {
 
 	// Step 1: produce full-resolution styled RGBA (preserving exact anti-aliased edges)
 	full := image.NewNRGBA(image.Rect(0, 0, w, h))
-	mono := style == "black" || style == "white"
+	mono := style == "black" || style == "white" || style == "auto"
 	var tgtR, tgtG, tgtB uint8
 	if style == "white" {
 		tgtR, tgtG, tgtB = 255, 255, 255

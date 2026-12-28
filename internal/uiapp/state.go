@@ -33,8 +33,9 @@ type Host interface {
 	SetOpenAtLogin(on bool) error
 	RegisterShortcut(acc string) error
 	SystemDark() bool
-	RefreshTrayLanguage(lang string)
+	RefreshTrayMenu(lang, shortcut string)
 	SetTrayIconStyle(style string)
+	SetHideDockWhenHidden(on bool)
 }
 
 // PendingProtectedReplace holds a text transform result awaiting user confirmation because protected tokens changed.
@@ -209,6 +210,7 @@ type AppState struct {
 	TransPresetSig    *ui.Signal[string]
 	TransCustomSig    *ui.Signal[string]
 	AutoLaunchSig     *ui.Signal[bool]
+	HideDockSig       *ui.Signal[bool]
 	ShowTokenSig      *ui.Signal[bool]
 	ThemeChoice       *ui.Signal[string]
 	TrayIconStyleSig  *ui.Signal[string]
@@ -326,7 +328,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		PromptSelection:  ui.NewSignalFunc(draft.PromptSelection, nil),
 		ActiveTab:        ui.NewSignal(0),
 		ResultText:       ui.NewSignal(resText),
-		ResultPreview:    ui.NewSignal(true),
+		ResultPreview:    ui.NewSignal(false),
 		ResultStale:      ui.NewSignal(resStale),
 		ResultEdited:     resEdited,
 		ResolvedMode:     ui.NewSignal(""),
@@ -435,6 +437,7 @@ func NewAppState(st *store.Store, host Host) *AppState {
 		TransPresetSig:    ui.NewSignal(transPreset),
 		TransCustomSig:    ui.NewSignal(transCustom),
 		AutoLaunchSig:     ui.NewSignal(cfg.AutoLaunch),
+		HideDockSig:       ui.NewSignal(cfg.HideDockWhenHidden),
 		ShowTokenSig:      ui.NewSignal(cfg.ShowTokenUsage),
 		ThemeChoice:       ui.NewSignal(cfg.Theme),
 		TrayIconStyleSig:  ui.NewSignal(cfg.TrayIconStyle),
@@ -760,6 +763,15 @@ func (a *AppState) InsertRefAtCaret(id string) {
 	}
 	a.MarkResultStaleIfNeeded()
 	a.PersistDraft()
+}
+
+// InsertRefAtActiveCaret inserts @F1 or @C1 at the cursor of whichever editor tab is active.
+func (a *AppState) InsertRefAtActiveCaret(id string) {
+	if a.ActiveTab.Peek() == 1 && !a.ResultPreview.Peek() {
+		a.insertTokenAt("result", "@"+id+" ", -1)
+		return
+	}
+	a.InsertRefAtCaret(id)
 }
 
 // InsertRefAtDrop inserts @F1 or @C1 into target ("intent" | "result") respecting DropInsertMode.
@@ -2065,7 +2077,7 @@ func (a *AppState) StartTextCleanup() {
 						}
 						a.BusyStatus.Set(a.TPeek("action.streaming"))
 						a.ActiveTab.Set(1)
-						a.ResultPreview.Set(shouldPreviewCleanupResult(body))
+						a.ResultPreview.Set(false)
 						a.ResultText.Set(body)
 					})
 				}
@@ -2125,7 +2137,7 @@ func (a *AppState) StartTextCleanup() {
 				return
 			}
 			a.CleanupSession = session
-			a.ResultPreview.Set(shouldPreviewCleanupResult(finalOut))
+			a.ResultPreview.Set(false)
 			a.ResultText.Set(finalOut)
 			a.ResultStale.Set(false)
 			a.ResultEdited = false
@@ -2180,7 +2192,7 @@ func (a *AppState) SubmitCleanupClarify(skip bool) {
 					a.post(func() {
 						if a.isSameEpoch(epoch) {
 							a.ActiveTab.Set(1)
-							a.ResultPreview.Set(shouldPreviewCleanupResult(body))
+							a.ResultPreview.Set(false)
 							a.ResultText.Set(body)
 						}
 					})
@@ -2213,7 +2225,7 @@ func (a *AppState) SubmitCleanupClarify(skip bool) {
 				core.ChatTurn{Role: "user", Content: followMsg},
 				core.ChatTurn{Role: "assistant", Content: res.Text},
 			)
-			a.ResultPreview.Set(shouldPreviewCleanupResult(finalOut))
+			a.ResultPreview.Set(false)
 			a.ResultText.Set(finalOut)
 			a.ResultStale.Set(false)
 			a.ResultEdited = false
@@ -2915,6 +2927,8 @@ func (a *AppState) ResetSettingField(field string) {
 		a.MaxQuestionsStr.Set(fmt.Sprintf("%d", def.MaxQuestions))
 	case "autoLaunch":
 		a.AutoLaunchSig.Set(def.AutoLaunch)
+	case "hideDockWhenHidden":
+		a.HideDockSig.Set(def.HideDockWhenHidden)
 	case "alwaysOnTop":
 		a.AlwaysOnTop.Set(def.AlwaysOnTop)
 	case "showTokenUsage":
@@ -2948,8 +2962,8 @@ func (a *AppState) ApplyGeneralSettings() {
 	cfg.UILanguage = a.UILang.Peek()
 	cfg.Theme = a.ThemeChoice.Peek()
 	cfg.TrayIconStyle = a.TrayIconStyleSig.Peek()
-	if cfg.TrayIconStyle != "black" && cfg.TrayIconStyle != "white" {
-		cfg.TrayIconStyle = "color"
+	if cfg.TrayIconStyle != "auto" && cfg.TrayIconStyle != "color" && cfg.TrayIconStyle != "black" && cfg.TrayIconStyle != "white" {
+		cfg.TrayIconStyle = store.DefaultTrayIconStyle()
 	}
 	cfg.Shortcut = strings.TrimSpace(a.ShortcutInput.Peek())
 	cfg.Zoom = a.ZoomSig.Peek()
@@ -2969,6 +2983,7 @@ func (a *AppState) ApplyGeneralSettings() {
 		a.suppressSave = false
 	}
 	cfg.AutoLaunch = a.AutoLaunchSig.Peek()
+	cfg.HideDockWhenHidden = a.HideDockSig.Peek()
 	cfg.AlwaysOnTop = a.AlwaysOnTop.Peek()
 	cfg.ShowTokenUsage = a.ShowTokenSig.Peek()
 	cfg.DropInsertMode = a.DropInsertModeSig.Peek()
@@ -2997,8 +3012,9 @@ func (a *AppState) ApplyGeneralSettings() {
 		a.Host.SetAlwaysOnTop(cfg.AlwaysOnTop)
 		_ = a.Host.SetOpenAtLogin(cfg.AutoLaunch)
 		_ = a.Host.RegisterShortcut(cfg.Shortcut)
-		a.Host.RefreshTrayLanguage(cfg.UILanguage)
+		a.Host.RefreshTrayMenu(cfg.UILanguage, cfg.Shortcut)
 		a.Host.SetTrayIconStyle(cfg.TrayIconStyle)
+		a.Host.SetHideDockWhenHidden(cfg.HideDockWhenHidden)
 	}
 	a.GeneralSaveMsg.Set(a.TPeek("settings.autoSaved"))
 }

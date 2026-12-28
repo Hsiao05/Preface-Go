@@ -626,6 +626,7 @@ func (a *AppState) settingsGeneralTab() {
 	dropModeModified := ui.NewMemo(func() bool { return a.DropInsertModeSig.Get() != def.DropInsertMode })
 	maxQModified := ui.NewMemo(func() bool { return strings.TrimSpace(a.MaxQuestionsStr.Get()) != fmt.Sprintf("%d", def.MaxQuestions) })
 	autoLaunchMod := ui.NewMemo(func() bool { return a.AutoLaunchSig.Get() != def.AutoLaunch })
+	hideDockMod := ui.NewMemo(func() bool { return a.HideDockSig.Get() != def.HideDockWhenHidden })
 	alwaysTopMod := ui.NewMemo(func() bool { return a.AlwaysOnTop.Get() != def.AlwaysOnTop })
 	showTokenMod := ui.NewMemo(func() bool { return a.ShowTokenSig.Get() != def.ShowTokenUsage })
 
@@ -666,10 +667,10 @@ func (a *AppState) settingsGeneralTab() {
 			a.resetDefaultBtn("ResetTheme", themeModified, func() { a.ResetSettingField("theme") })
 		})
 
-		// Tray / Menu Bar Icon Style (Color / Black / White)
+		// Tray / Menu Bar Icon Style (Auto Monochrome / Color / Black / White)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			ui.Text(func() string { return a.T("settings.trayIcon") }).Style(s.Width(labelW), s.FontSize(13))
-			ui.SelectNamed(a.TrayIconStyleSig, []string{"color", "black", "white"}, func(v string) string {
+			ui.SelectNamed(a.TrayIconStyleSig, []string{"auto", "color", "black", "white"}, func(v string) string {
 				return a.T("settings.trayIcon." + v)
 			}).Label("TrayIconStyleSelect")
 			a.resetDefaultBtn("ResetTrayIcon", trayIconModified, func() { a.ResetSettingField("trayIconStyle") })
@@ -864,6 +865,13 @@ func (a *AppState) settingsGeneralTab() {
 				ui.Text(func() string { return a.T("settings.showTokens") }).Style(s.FontSize(13))
 				a.resetDefaultBtn("ResetShowTokens", showTokenMod, func() { a.ResetSettingField("showTokenUsage") })
 			})
+			if runtime.GOOS == "darwin" {
+				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+					ui.Switch(a.HideDockSig, "")
+					ui.Text(func() string { return a.T("settings.hideDock") }).Style(s.FontSize(13))
+					a.resetDefaultBtn("ResetHideDock", hideDockMod, func() { a.ResetSettingField("hideDockWhenHidden") })
+				})
+			}
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center)).Children(func() {
@@ -1339,7 +1347,7 @@ func (a *AppState) settingsHistoryTab() {
 
 func (a *AppState) settingsAboutTab() {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10), s.Padding(10)).Children(func() {
-		ui.Text("序 · Preface Go  v0.5.4").Style(s.FontSize(18), s.FontWeight(s.Bold))
+		ui.Text("序 · Preface Go  v0.5.5").Style(s.FontSize(18), s.FontWeight(s.Bold))
 		ui.Text(func() string { return a.T("settings.aboutDesc") }).Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Data directory: " + a.Store.Dir()).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		ui.Text("Engine: Go + MyGo Native UI (Fluent v9 Icons · Zero WebView · Zero CGO)").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))

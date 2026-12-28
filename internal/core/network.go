@@ -406,6 +406,55 @@ func FormatShortcutLabel(accelerator, goos, lang string) string {
 	return strings.Join(out, " + ")
 }
 
+// FormatMenuShortcutLabel formats an accelerator concisely for tray/menu-bar items
+// (e.g. "⌘ + ⌥ + X" on macOS, "Ctrl + Alt + X" on Windows/Linux).
+func FormatMenuShortcutLabel(accelerator, goos, lang string) string {
+	acc := strings.TrimSpace(accelerator)
+	if acc == "" {
+		return ""
+	}
+	if goos != "darwin" {
+		return FormatShortcutLabel(acc, goos, lang)
+	}
+	parts := strings.Split(acc, "+")
+	out := make([]string, 0, len(parts))
+	for _, raw := range parts {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		switch strings.ToLower(p) {
+		case "commandorcontrol", "cmdorctrl", "command", "cmd", "super", "meta":
+			out = append(out, "⌘")
+		case "control", "ctrl":
+			out = append(out, "⌃")
+		case "alt", "option":
+			out = append(out, "⌥")
+		case "shift":
+			out = append(out, "⇧")
+		case "space":
+			if lang == "en" {
+				out = append(out, "Space")
+			} else {
+				out = append(out, "空格")
+			}
+		case "return", "enter":
+			out = append(out, "↩")
+		case "escape", "esc":
+			out = append(out, "Esc")
+		case "plus":
+			out = append(out, "+")
+		default:
+			if len(p) == 1 {
+				out = append(out, strings.ToUpper(p))
+			} else {
+				out = append(out, p)
+			}
+		}
+	}
+	return strings.Join(out, " + ")
+}
+
 // SpeechPreset defines a built-in STT provider preset.
 type SpeechPreset struct {
 	ID      string

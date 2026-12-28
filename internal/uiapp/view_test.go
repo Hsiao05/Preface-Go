@@ -25,18 +25,21 @@ type fakeHost struct {
 	pinned        bool
 	dark          bool
 	trayIconStyle string
+	trayShortcut  string
+	hideDock      bool
 }
 
-func (f *fakeHost) PickFiles() ([]string, error)      { return nil, nil }
-func (f *fakeHost) PickFolders() ([]string, error)    { return nil, nil }
-func (f *fakeHost) WriteClipboard(s string) error     { f.clipboard = s; return nil }
-func (f *fakeHost) RevealInFolder(path string) error  { return nil }
-func (f *fakeHost) SetAlwaysOnTop(on bool)            { f.pinned = on }
-func (f *fakeHost) SetOpenAtLogin(on bool) error      { return nil }
-func (f *fakeHost) RegisterShortcut(acc string) error { return nil }
-func (f *fakeHost) SystemDark() bool                  { return f.dark }
-func (f *fakeHost) RefreshTrayLanguage(lang string)   {}
-func (f *fakeHost) SetTrayIconStyle(style string)     { f.trayIconStyle = style }
+func (f *fakeHost) PickFiles() ([]string, error)        { return nil, nil }
+func (f *fakeHost) PickFolders() ([]string, error)      { return nil, nil }
+func (f *fakeHost) WriteClipboard(s string) error       { f.clipboard = s; return nil }
+func (f *fakeHost) RevealInFolder(path string) error    { return nil }
+func (f *fakeHost) SetAlwaysOnTop(on bool)              { f.pinned = on }
+func (f *fakeHost) SetOpenAtLogin(on bool) error        { return nil }
+func (f *fakeHost) RegisterShortcut(acc string) error   { return nil }
+func (f *fakeHost) SystemDark() bool                    { return f.dark }
+func (f *fakeHost) RefreshTrayMenu(lang, acc string)    { f.trayShortcut = acc }
+func (f *fakeHost) SetTrayIconStyle(style string)       { f.trayIconStyle = style }
+func (f *fakeHost) SetHideDockWhenHidden(on bool)       { f.hideDock = on }
 
 func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 	dir := t.TempDir()
@@ -46,16 +49,32 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 
 	tt := ui.NewTester(app.RootView, 900, 720)
 
-	// 1. Add a real temp file & verify @F1 chip renders
+	// 1. Add a real temp file & verify @ and F1 split chip renders
 	sampleFile := filepath.Join(dir, "spec.md")
 	_ = os.WriteFile(sampleFile, []byte("# spec"), 0o600)
 	app.AddFiles([]string{sampleFile})
 	tt.Frame()
-	if !tt.HasText("@F1") || !tt.HasText("spec.md") {
-		t.Fatalf("expected @F1 chip in resource bar, texts=%v", tt.Texts())
+	if !tt.HasText("F1") || !tt.HasText("spec.md") {
+		t.Fatalf("expected F1 chip in resource bar, texts=%v", tt.Texts())
+	}
+	// Clicking F1 opens File edit modal; clicking @ inserts @F1 at caret
+	if err := tt.Click("EditID_F1"); err != nil {
+		t.Fatalf("click EditID_F1: %v", err)
+	}
+	tt.Frame()
+	if !app.ShowFileModal.Peek() {
+		t.Fatalf("expected clicking F1 to open file edit modal")
+	}
+	app.ShowFileModal.Set(false)
+	tt.Frame()
+	if err := tt.Click("InsertRef_F1"); err != nil {
+		t.Fatalf("click InsertRef_F1: %v", err)
+	}
+	if !strings.Contains(app.IntentText.Peek(), "@F1") {
+		t.Fatalf("expected clicking @ to insert @F1 into editor, got %q", app.IntentText.Peek())
 	}
 
-	// 2. Open Corpus dialog, fill content, save -> verify @C1 chip renders
+	// 2. Open Corpus dialog, fill content, save -> verify C1 chip renders & click C1 edits
 	if err := tt.Click("AddCorpus"); err != nil {
 		t.Fatalf("click AddCorpus: %v", err)
 	}
@@ -65,9 +84,17 @@ func TestNativeUIWorkspaceEndToEnd(t *testing.T) {
 		t.Fatalf("click SaveCorpus: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("@C1") || !tt.HasText("会议纪要") {
-		t.Fatalf("expected @C1 corpus chip, texts=%v", tt.Texts())
+	if !tt.HasText("C1") || !tt.HasText("会议纪要") {
+		t.Fatalf("expected C1 corpus chip, texts=%v", tt.Texts())
 	}
+	if err := tt.Click("EditID_C1"); err != nil {
+		t.Fatalf("click EditID_C1: %v", err)
+	}
+	if !app.ShowCorpusModal.Peek() {
+		t.Fatalf("expected clicking C1 to open corpus edit modal")
+	}
+	app.ShowCorpusModal.Set(false)
+	tt.Frame()
 
 	// 3. Write intent referencing @F1, @C1, and broken @F9 -> verify live TextRanges
 	app.IntentText.Set("请根据 @F1 和 @C1 写一份总结，别漏了 @F9")
@@ -661,6 +688,30 @@ func TestSettingsDialogFitsSmallWindowAndHighZoom(t *testing.T) {
 	}
 	if app.ShowSettings.Peek() {
 		t.Fatalf("expected Settings dialog closed cleanly")
+	}
+
+	// Verify Result page is directly editable by default (ResultPreview == false)
+	if app.ResultPreview.Peek() {
+		t.Fatalf("expected ResultPreview=false by default so Result page is directly editable")
+	}
+	app.ActiveTab.Set(1)
+	app.ResultText.Set("可以直接编辑的结果")
+	tt.Frame()
+	if app.ResultRef == nil {
+		t.Fatalf("expected ResultEditor TextArea mounted and editable on Result tab")
+	}
+
+	// Verify TrayMenu shortcut sync, auto tray icon style, and hideDockWhenHidden persistence
+	host := app.Host.(*fakeHost)
+	app.ShortcutInput.Set("CommandOrControl+Shift+P")
+	app.TrayIconStyleSig.Set("auto")
+	app.HideDockSig.Set(true)
+	app.ApplyGeneralSettings()
+	if host.trayShortcut != "CommandOrControl+Shift+P" || host.trayIconStyle != "auto" || !host.hideDock {
+		t.Fatalf("expected host synced: shortcut=%q icon=%q hideDock=%v", host.trayShortcut, host.trayIconStyle, host.hideDock)
+	}
+	if !st.LoadSettings().HideDockWhenHidden || st.LoadSettings().TrayIconStyle != "auto" {
+		t.Fatalf("expected settings persisted: %+v", st.LoadSettings())
 	}
 
 	// Verify Text Model Temperature / MaxTokens / Timeout persistence

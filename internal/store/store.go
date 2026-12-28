@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -29,8 +30,9 @@ type Settings struct {
 	Shortcut                 string         `json:"shortcut"`
 	AutoLaunch               bool           `json:"autoLaunch"`
 	AlwaysOnTop              bool           `json:"alwaysOnTop"`
+	HideDockWhenHidden       bool           `json:"hideDockWhenHidden"`
 	Theme                    string         `json:"theme"` // system | light | dark
-	TrayIconStyle            string         `json:"trayIconStyle"` // color | black | white
+	TrayIconStyle            string         `json:"trayIconStyle"` // auto | color | black | white
 	Zoom                     float64        `json:"zoom"`
 	FontFamily               string         `json:"fontFamily"` // "" = system default
 	FontSize                 float64        `json:"fontSize"`   // 0 or 13.5 = default
@@ -55,14 +57,24 @@ type Settings struct {
 	KeepRecentSends          bool           `json:"keepRecentSends"`
 }
 
+// DefaultTrayIconStyle returns "auto" on macOS (native template image matching menu bar)
+// and "color" on Windows/Linux.
+func DefaultTrayIconStyle() string {
+	if runtime.GOOS == "darwin" {
+		return "auto"
+	}
+	return "color"
+}
+
 // DefaultSettings returns Preface's standard defaults.
 func DefaultSettings() Settings {
 	return Settings{
 		Shortcut:                 "CommandOrControl+Alt+X",
 		AutoLaunch:               false,
 		AlwaysOnTop:              false,
+		HideDockWhenHidden:       false,
 		Theme:                    "system",
-		TrayIconStyle:            "color",
+		TrayIconStyle:            DefaultTrayIconStyle(),
 		Zoom:                     1,
 		FontFamily:               "",
 		FontSize:                 13.5,
@@ -287,8 +299,8 @@ func (s *Store) LoadSettings() Settings {
 	if cfg.DropInsertMode != "caret" {
 		cfg.DropInsertMode = "pointer"
 	}
-	if cfg.TrayIconStyle != "black" && cfg.TrayIconStyle != "white" {
-		cfg.TrayIconStyle = "color"
+	if cfg.TrayIconStyle != "auto" && cfg.TrayIconStyle != "color" && cfg.TrayIconStyle != "black" && cfg.TrayIconStyle != "white" {
+		cfg.TrayIconStyle = DefaultTrayIconStyle()
 	}
 	if cfg.UILanguage != "en" {
 		cfg.UILanguage = "zh"

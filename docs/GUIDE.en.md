@@ -104,7 +104,7 @@ Click the gear icon in the top-right corner and open **Settings → Text Models*
 The window is divided into four horizontal bands:
 
 1. **Top Bar**: Left: `Add Files`, `Add Folder` (shown only in Local Agent mode), `Paste Corpus`. Right: `Target` (`Local Agent` / `Web Chat / Work`), `Pin`, `Settings`.
-2. **Resource Bar**: Chips for attached files, folders, and corpora. Click `@F1`/`@C1` to insert a reference, click the name to edit notes/permissions, or drag chips directly into the editor.
+2. **Resource Bar**: Chips for attached files, folders, and corpora. Click **`@`** to insert a reference at the active cursor, click the ID (`F1`/`C1`) or title to edit notes/permissions/content, or drag chips directly into the editor.
 3. **Editor Area**: `Original` / `Result` tabs, active Prompt Library pill, and right-aligned `Clear` (turns into a 10-second `Undo (Ns)` countdown after clearing). Floating bottom-left `Translate to {lang}` button on both tabs, plus a bottom-right circular microphone button on `Original`.
 4. **Bottom Bar (2 rows)**:
    - **Row 1**: Left-aligned `Prompts` | mathematically centered `[ Markdown | Auto | Simple ]` slider | right-aligned `Style` (up-down double-chevron selector).
@@ -176,7 +176,7 @@ Click **`Optimize`** (`Ctrl/Cmd + Enter`) to stream an optimized prompt into the
   - Each question offers direct choices, **Let AI decide**, or **Write my own answer**.
   - Includes collapsible **Correct Intent** at the top and **Skip & Optimize / Cancel / Continue** at the bottom.
 - **Live Mode Switching**: After optimization finishes, clicking **`Markdown`** or **`Simple`** in the bottom segmented bar immediately switches the result via prefix-cached follow-up while preserving your mode setting.
-- **Preview & Raw Edit**: Toggle rendered Markdown preview vs. raw editing, inspect token/cache usage, and verify `/command` preservation.
+- **Direct Editing & Preview**: Optimized and cleaned results open directly in editable mode (with live `@ref` highlighting and auto-save); toggle rendered Markdown preview anytime from the top-right toolbar, inspect token/cache usage, and verify `/command` preservation.
 
 ---
 
@@ -233,7 +233,7 @@ Click **`Prompts`** (bottom row 1, left-aligned, or `Ctrl/Cmd + L`) to store reu
 
 All settings **auto-save** and scale responsively down to the minimum window size (`640×520`) and up to `150%` UI zoom. Any modified option displays a small refresh icon on the right with tooltip **Reset to default**.
 
-- **General**: UI Language (`zh` / `en`), Appearance (`System` / `Light` / `Dark`), Tray / Menu Bar Icon (**Color / Monochrome Black / Monochrome White** with knocked-out transparent bars), keyboard-captured Global Shortcut (platform-aware display), UI Zoom (`70%–150%`), system-installed Font Family & Font Size (`11–22 px`), Translation Target (+ custom language), Drop Insert Position, Corpus Info level, Max Clarify Questions (`0–5`), Launch at Login, Always on Top, Show Token Usage.
+- **General**: UI Language (`zh` / `en`), Appearance (`System` / `Light` / `Dark`), Tray / Menu Bar Icon (**Auto Monochrome** matching macOS menu bar via native Template Image or Windows/Linux taskbar darkness, plus **Color / Monochrome Black / Monochrome White**; tray menu displays current shortcut next to Show / Hide Window), macOS **Hide Dock Icon When Window Hidden** toggle (off by default; clicking Dock icon reopens hidden window), keyboard-captured Global Shortcut (platform-aware display), UI Zoom (`70%–150%`), system-installed Font Family & Font Size (`11–22 px`), Translation Target (+ custom language), Drop Insert Position, Corpus Info level, Max Clarify Questions (`0–5`), Launch at Login, Always on Top, Show Token Usage.
 - **Text Models**: 9 provider presets + service capsules + Temperature (default `0.3`, range `0–2`), Max Tokens (default `4096`, range `256–128000`), Timeout in seconds (default `120 s`, range `10–600 s`, each with per-field reset-to-default) + connection test.
 - **Speech Models**: 5 STT presets + service capsules.
 - **Prompts & Styles**: Customize built-in prompt blocks (`Output Protocol` locked), independent templates (including `Organize` and `Clean Text`), and styles; create, duplicate, rename, and delete custom styles with `---`-separated style samples.

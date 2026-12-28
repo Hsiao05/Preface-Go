@@ -330,6 +330,12 @@ func (a *AppState) RootView() {
 		a.MarkResultStaleIfNeeded()
 		a.PersistDraft()
 	})
+	ui.Watch(func() string { return a.ResultText.Get() }, func(val, prev string) {
+		if val != prev && !a.Busy.Peek() {
+			a.ResultEdited = true
+			a.PersistDraft()
+		}
+	})
 	ui.Watch(func() string { return a.Target.Get() + "|" + a.Mode.Get() + "|" + a.StyleID.Get() + "|" + a.ReplyFormat.Get() }, func(_, _ string) {
 		a.PersistDraft()
 	})
@@ -341,9 +347,9 @@ func (a *AppState) RootView() {
 	})
 
 	ui.Watch(func() string {
-		return fmt.Sprintf("%s|%s|%s|%v|%v|%v|%s|%s|%.1f|%.1f|%s|%s",
+		return fmt.Sprintf("%s|%s|%s|%v|%v|%v|%v|%s|%s|%.1f|%.1f|%s|%s",
 			a.UILang.Get(), a.ThemeChoice.Get(), a.TrayIconStyleSig.Get(),
-			a.AutoLaunchSig.Get(), a.AlwaysOnTop.Get(), a.ShowTokenSig.Get(),
+			a.AutoLaunchSig.Get(), a.HideDockSig.Get(), a.AlwaysOnTop.Get(), a.ShowTokenSig.Get(),
 			a.CorpusInfoChoice.Get(), a.FontFamilySig.Get(), a.ZoomSig.Get(), a.FontSizeSig.Get(),
 			a.TransPresetSig.Get(), a.DropInsertModeSig.Get())
 	}, func(_, prev string) {
@@ -569,13 +575,26 @@ func (a *AppState) resourceBarView() {
 					ui.Icon(iconDocument16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
 				}
 
-				ui.Text("@"+fileID).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Semibold),
-					s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
-					s.Cursor(s.CursorPointer),
-				).Tooltip(func() string { return a.T("res.insertRef") }).OnClick(func() {
-					a.InsertRefAtCaret(fileID)
+				ui.Row().Style(s.Gap(0), s.Align(s.Center)).Children(func() {
+					ui.Text("@").Label("InsertRef_" + fileID).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Semibold),
+						s.PaddingX(2),
+						s.Radius(3),
+						s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfacePressed)),
+					).Tooltip(func() string { return a.T("res.insertRef") }).OnClick(func() {
+						a.InsertRefAtActiveCaret(fileID)
+					})
+					ui.Text(fileID).Label("EditID_" + fileID).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Semibold),
+						s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
+						s.Cursor(s.CursorPointer),
+					).Tooltip(func() string { return a.T("res.editDetail") }).OnClick(func() {
+						a.OpenFileModal(fileID)
+					})
 				})
 
 				ui.Text(f.Name).Style(
@@ -627,13 +646,26 @@ func (a *AppState) resourceBarView() {
 			).Drag(cid).Children(func() {
 				ui.Icon(iconTextQuote16).Style(s.Size(14, 14), s.TextColor(s.Palette.TextMuted))
 
-				ui.Text("@"+cid).Style(
-					s.FontSize(12),
-					s.FontWeight(s.Semibold),
-					s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
-					s.Cursor(s.CursorPointer),
-				).Tooltip(func() string { return a.T("res.insertRef") }).OnClick(func() {
-					a.InsertRefAtCaret(cid)
+				ui.Row().Style(s.Gap(0), s.Align(s.Center)).Children(func() {
+					ui.Text("@").Label("InsertRef_" + cid).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Semibold),
+						s.PaddingX(2),
+						s.Radius(3),
+						s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfacePressed)),
+					).Tooltip(func() string { return a.T("res.insertRef") }).OnClick(func() {
+						a.InsertRefAtActiveCaret(cid)
+					})
+					ui.Text(cid).Label("EditID_" + cid).Style(
+						s.FontSize(12),
+						s.FontWeight(s.Semibold),
+						s.TextColor(func() s.Color { return TokensFor(a.DarkMode.Get()).RefValidFg }),
+						s.Cursor(s.CursorPointer),
+					).Tooltip(func() string { return a.T("res.editDetail") }).OnClick(func() {
+						a.OpenEditCorpus(cid)
+					})
 				})
 
 				ui.Text(func() string {
